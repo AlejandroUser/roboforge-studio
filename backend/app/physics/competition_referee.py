@@ -19,12 +19,18 @@ from pathlib import Path
 from typing import Any
 
 import trimesh
+from scipy.stats import qmc
 
 from .adversarial_bench import (
     run_crash_20g_check,
     run_modal_resonance_check,
     run_monte_carlo_reliability,
 )
+from .composite_failure import (
+    compute_tsai_wu_3d,
+    evaluate_miner_mission_fatigue,
+)
+from .multiphysics_propulsion import simulate_coupled_drone_mission
 
 
 def _find_exe(candidates: list[str], extra_globs: list[str]) -> Path | None:
@@ -286,4 +292,193 @@ def run_extreme_drone_gauntlet(
     }
 
 
-__all__ = ["evaluate_competitor_adversarial", "run_extreme_drone_gauntlet"]
+def run_sobol_worst_case_audit(
+    *,
+    name: str,
+    auw_base_g: float,
+    prop_inch: float,
+    bemt_thrust_per_motor_g: float,
+    bemt_power_per_motor_w: float,
+    prop_root_sf: float,
+    motor_rpm: float = 22000.0,
+    arm_width_mm: float = 17.0,
+    material_id: str = "pa12_cf",
+    yield_z_mpa: float = 45.0,
+    crash_40g_nominal_stress_mpa: float = 15.0,
+    battery_mah: float = 1300.0,
+    n_corners: int = 128,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """RoboForge v15.0 — 128-Corner Sobol Worst-Case Multiphysics & Composite Failure Finder.
+
+    Sweeps 6 adversarial dimensions simultaneously via low-discrepancy Sobol sequences:
+      1. altitude_m       ∈ [0, 3500] m
+      2. wind_kmh         ∈ [0, 65] km/h
+      3. ambient_temp_c   ∈ [5, 48] °C
+      4. extra_payload_g  ∈ [0, 350] g
+      5. imbalance_pct    ∈ [0, 6] %
+      6. z_layer_frac     ∈ [0.15, 0.45] (off-axis interlayer stress exposure)
+
+    Discovers the exact worst-case operating corner and dominant hidden failure mechanisms
+    across Coupled Aero-Electrical-Thermal, 3D Tsai-Wu Anisotropy, and Palmgren-Miner Fatigue.
+    """
+    m_pow = max(4, min(9, int(round(math.log2(max(16, n_corners))))))
+    sampler = qmc.Sobol(d=6, scramble=True, seed=seed)
+    u = sampler.random_base2(m=m_pow)  # shape (2^m, 6) in [0, 1)
+    n_eval = u.shape[0]
+
+    bounds_lo = [0.0, 0.0, 5.0, 0.0, 0.0, 0.15]
+    bounds_hi = [3500.0, 65.0, 48.0, 350.0, 6.0, 0.45]
+    pts = qmc.scale(u, bounds_lo, bounds_hi)
+
+    prop_stress_base = yield_z_mpa / max(prop_root_sf, 0.1)
+
+    passed_corners = 0
+    failure_counts: dict[str, int] = {
+        "thermal_hdt_softening": 0,
+        "tsai_wu_interlayer_fail": 0,
+        "miner_fatigue_100flights": 0,
+        "low_endurance_or_sag": 0,
+        "no_lift_altitude_wind": 0,
+    }
+
+    worst_margin = 1e9
+    worst_corner: dict[str, Any] = {}
+    min_flight_min = 1e9
+    max_mount_temp = -1e9
+    max_tsai_wu_fi = 0.0
+    max_miner_d100 = 0.0
+
+    for row in pts:
+        alt_m, wind_kmh, amb_c, extra_g, imbal_pct, z_frac = [float(x) for x in row]
+        auw_tot = auw_base_g + extra_g
+
+        mp = simulate_coupled_drone_mission(
+            auw_g=auw_tot,
+            prop_inch=prop_inch,
+            bemt_thrust_per_motor_g=bemt_thrust_per_motor_g,
+            bemt_power_per_motor_w=bemt_power_per_motor_w,
+            motor_rpm_nom=motor_rpm,
+            arm_width_mm=arm_width_mm,
+            battery_mah=battery_mah,
+            altitude_m=alt_m,
+            ambient_temp_c=amb_c,
+            wind_kmh=wind_kmh,
+            material_id=material_id,
+        )
+
+        # Evaluate 3D orthotropic Tsai-Wu at peak mount temperature under scaled 40G crash + rotor stress
+        mass_scale = auw_tot / max(auw_base_g, 1.0)
+        s_peak = crash_40g_nominal_stress_mpa * mass_scale
+        tw = compute_tsai_wu_3d(
+            sigma_1_mpa=s_peak * (1.0 - z_frac),
+            sigma_2_mpa=s_peak * 0.22,
+            sigma_3_mpa=s_peak * z_frac,
+            tau_13_mpa=s_peak * 0.18,
+            material_id=material_id,
+            temp_c=mp["mount_peak_temp_c"],
+        )
+
+        # Evaluate Palmgren-Miner 100-flight fatigue on propeller root at heated operating temp
+        miner = evaluate_miner_mission_fatigue(
+            nominal_hover_stress_mpa=prop_stress_base * 0.55 * (1.0 + 0.35 * (auw_tot / max(auw_base_g, 1.0) - 1.0)),
+            rpm=motor_rpm,
+            material_id=material_id,
+            temp_c=mp["mount_peak_temp_c"],
+            imbalance_pct=imbal_pct,
+            flight_duration_min=max(4.0, mp["flight_time_min"]),
+            z_layer_stress_fraction=z_frac,
+        )
+
+        c_fail = False
+        if mp["hover_throttle_net_pct"] >= 92.0:
+            failure_counts["no_lift_altitude_wind"] += 1
+            c_fail = True
+        if mp["hdt_margin_c"] < 10.0:
+            failure_counts["thermal_hdt_softening"] += 1
+            c_fail = True
+        if tw["strength_ratio_sf"] < 1.0:
+            failure_counts["tsai_wu_interlayer_fail"] += 1
+            c_fail = True
+        if miner["damage_100_flights"] >= 1.0:
+            failure_counts["miner_fatigue_100flights"] += 1
+            c_fail = True
+        if mp["flight_time_min"] < 3.5:
+            failure_counts["low_endurance_or_sag"] += 1
+            c_fail = True
+
+        if not c_fail:
+            passed_corners += 1
+
+        # Track overall worst safety margin across all coupled physics pillars
+        corner_margin = min(
+            tw["strength_ratio_sf"] - 1.0,
+            1.0 - miner["damage_100_flights"],
+            (mp["hdt_margin_c"] - 10.0) / 30.0,
+            (92.0 - mp["hover_throttle_net_pct"]) / 40.0,
+        )
+        min_flight_min = min(min_flight_min, mp["flight_time_min"])
+        max_mount_temp = max(max_mount_temp, mp["mount_peak_temp_c"])
+        max_tsai_wu_fi = max(max_tsai_wu_fi, tw["failure_index"])
+        max_miner_d100 = max(max_miner_d100, miner["damage_100_flights"])
+
+        if corner_margin < worst_margin:
+            worst_margin = corner_margin
+            worst_corner = {
+                "altitude_m": round(alt_m, 0),
+                "wind_kmh": round(wind_kmh, 1),
+                "ambient_temp_c": round(amb_c, 1),
+                "extra_payload_g": round(extra_g, 1),
+                "imbalance_pct": round(imbal_pct, 2),
+                "z_layer_stress_fraction": round(z_frac, 2),
+                "flight_time_min": mp["flight_time_min"],
+                "mount_peak_temp_c": mp["mount_peak_temp_c"],
+                "hdt_margin_c": mp["hdt_margin_c"],
+                "vrs_max_safe_descent_ms": mp["vrs_max_safe_descent_ms"],
+                "tsai_wu_fi": tw["failure_index"],
+                "tsai_wu_sf": tw["strength_ratio_sf"],
+                "tsai_wu_dominant_mode": tw["dominant_mode"],
+                "miner_damage_100_flights": miner["damage_100_flights"],
+                "miner_est_life_flights": miner["estimated_life_flights"],
+            }
+
+    survival_pct = round((passed_corners / max(n_eval, 1)) * 100.0, 1)
+    recommendations: list[str] = []
+    if failure_counts["thermal_hdt_softening"] > 0:
+        recommendations.append(
+            f"Migrar montura de motor a polímero de mayor HDT (PA12-CF15 HDT 152°C) o agregar aislante térmico: {failure_counts['thermal_hdt_softening']}/{n_eval} escenarios exceden margen térmico."
+        )
+    if failure_counts["tsai_wu_interlayer_fail"] > 0:
+        recommendations.append(
+            f"Reforzar unión entre capas Z o rotar orientación de impresión (Tsai-Wu falló en {failure_counts['tsai_wu_interlayer_fail']}/{n_eval} esquinas)."
+        )
+    if failure_counts["miner_fatigue_100flights"] > 0:
+        recommendations.append(
+            f"Aumentar FS raíz de hélice o bajar RPM pico: daño acumulado Palmgren-Miner superó D=1.0 en {failure_counts['miner_fatigue_100flights']}/{n_eval} esquinas."
+        )
+    if failure_counts["low_endurance_or_sag"] > 0:
+        recommendations.append(
+            f"Subir capacidad de batería o diámetro de disco: autonomía real acoplada (ECM sag) cayó <3.5 min en {failure_counts['low_endurance_or_sag']}/{n_eval} esquinas."
+        )
+
+    return {
+        "name": name,
+        "n_corners_evaluated": n_eval,
+        "survival_rate_pct": survival_pct,
+        "worst_case_corner": worst_corner,
+        "envelope_extremes": {
+            "min_flight_time_min": round(min_flight_min, 2),
+            "max_mount_temp_c": round(max_mount_temp, 1),
+            "max_tsai_wu_fi": round(max_tsai_wu_fi, 4),
+            "max_miner_damage_100": round(max_miner_d100, 4),
+        },
+        "failure_counts": failure_counts,
+        "recommendations": recommendations,
+    }
+
+
+__all__ = [
+    "evaluate_competitor_adversarial",
+    "run_extreme_drone_gauntlet",
+    "run_sobol_worst_case_audit",
+]
