@@ -272,7 +272,7 @@ def generate_propeller_part(
     airfoil_id: str = "naca4412",
     prop_style: str = "conventional",
     direction: str = "ccw",
-    shaft_diam_mm: float = 5.0,
+    shaft_diam_mm: float = 5.26,  # Global v14.8 FDM clearance (+0.26 mm diametral on 5 mm motor shaft, Pf_jam < 0.1%)
     hub_diam_mm: float | None = None,
     hub_height_mm: float | None = None,
     chord_scale: float = 1.0,

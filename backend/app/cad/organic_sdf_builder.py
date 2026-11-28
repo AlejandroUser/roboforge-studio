@@ -103,8 +103,8 @@ def build_organic_sdf_link(
     sdf_tip_boss = _rounded_cylinder_sdf(X, Y, Z, L, 0.0, float(tip_od_mm) * 0.5, half_z, fillet=0.8)
     phi_preserve = np.minimum(sdf_root_boss, sdf_tip_boss)
 
-    # 3. Exact Obstacle geometry SDF with calibrated +0.15*dx bore compensation so Taubin + voxelization hit ±0.25 mm
-    bore_comp = 0.15 * dx
+    # 3. Exact Obstacle geometry SDF with global v14.8 +0.22 mm radial FDM clearance for bearings/shafts (Pf_jam < 0.1%)
+    bore_comp = max(0.22, 0.22 * dx)
     phi_obstacle = np.full_like(phi_preserve, 1e4, dtype=np.float32)
     if root_bore_mm > 0.5:
         phi_obstacle = np.minimum(phi_obstacle, np.hypot(X, Y) - (float(root_bore_mm) * 0.5 + bore_comp))

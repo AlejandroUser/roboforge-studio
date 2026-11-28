@@ -325,7 +325,7 @@ def _gen_organic_transmission(
     pitch_r = 0.5 * teeth * module_mm
     outer_r = pitch_r + 0.9 * module_mm
     root_r = max(8.0, pitch_r - 1.15 * module_mm)
-    bore_r = max(3.0, min(root_r * 0.28, 8.0))
+    bore_r = max(3.0, min(root_r * 0.28, 8.0)) + 0.22  # Global v14.8 +0.22 mm radial bearing/shaft clearance
     hub_r = bore_r + max(4.5, min(8.0, torque_nm * 0.45 + 3.5))
     rim_inner_r = max(hub_r + 5.0, root_r - max(3.6, module_mm * 1.9))
 
@@ -741,13 +741,13 @@ def _gen_organic_fpv_drone(
     prop_ccw = generate_propeller_part(
         diameter_inch=prop_in, pitch_inch=4.0, blade_count=3,
         airfoil_id=chosen.airfoil_id, prop_style=prop_style, direction="ccw",
-        shaft_diam_mm=5.15,  # FDM shrinkage compensation (Pf_jam < 0.1%)
+        shaft_diam_mm=5.26,  # Global v14.8 FDM clearance (+0.26 mm diametral, Pf_jam < 0.1%)
         custom_stations=chosen.stations, fast_preview=True,
     )
     prop_cw = generate_propeller_part(
         diameter_inch=prop_in, pitch_inch=4.0, blade_count=3,
         airfoil_id=chosen.airfoil_id, prop_style=prop_style, direction="cw",
-        shaft_diam_mm=5.15,
+        shaft_diam_mm=5.26,
         custom_stations=chosen.stations, fast_preview=True,
     )
 

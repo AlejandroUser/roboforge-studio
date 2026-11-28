@@ -216,7 +216,7 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             airfoil_id=prop_airfoil,
             prop_style=prop_style,
             direction="ccw",
-            shaft_diam_mm=5.0,
+            shaft_diam_mm=5.26,
             fast_preview=True,
         )
         prop_cw_raw = generate_propeller_part(
@@ -226,7 +226,7 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             airfoil_id=prop_airfoil,
             prop_style=prop_style,
             direction="cw",
-            shaft_diam_mm=5.0,
+            shaft_diam_mm=5.26,
             fast_preview=True,
         )
         prop_z = plate_t + 0.6 + motor_h + 4.8

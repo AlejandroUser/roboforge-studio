@@ -307,8 +307,8 @@ def run_monte_carlo_reliability(
     yield_mean_mpa: float = 45.0,
     yield_cv: float = 0.15,
     load_cv: float = 0.10,
-    hole_nom_mm: float = 5.0,
-    shaft_nom_mm: float = 4.82,
+    hole_nom_mm: float = 5.26,  # Global v14.8 +0.22 mm radial / +0.26 mm shaft FDM clearance standard
+    shaft_nom_mm: float = 4.96,
     fdm_tol_std_mm: float = 0.08,
     n_samples: int = 50000,
     seed: int = 42,
