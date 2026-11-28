@@ -39,6 +39,8 @@ from build123d import (
 )
 
 from ..families.base import write_simple_dxf_outline
+from ..physics.mujoco_drone_sim import run_mujoco_drone_digital_twin
+from ..physics.multiphysics_propulsion import simulate_coupled_drone_mission
 from ..physics.propeller_bemt import solve_propeller_bemt
 from ..physics.propeller_optimizer import evolve_propeller_pareto
 from ..physics.topopt_3d import run_simp_3d_link
@@ -866,6 +868,25 @@ def _gen_organic_fpv_drone(
     total_thrust_g = round(4.0 * float(chosen.metrics["thrust_g"]), 1)
     twr = round(total_thrust_g / max(auw_g, 1.0), 2)
 
+    # v15.5: Live MuJoCo 4.0 Digital Twin (Gust + Cutout + 1.5m Drop-Test) & Coupled ECM Flight Time
+    mp_sim = simulate_coupled_drone_mission(
+        auw_g=auw_g,
+        prop_inch=prop_in,
+        bemt_thrust_per_motor_g=float(chosen.metrics["thrust_g"]),
+        bemt_power_per_motor_w=float(chosen.metrics["power_w"]),
+        motor_rpm_nom=rpm,
+        arm_width_mm=arm_w,
+        battery_mah=2600.0 if prop_in >= 6.5 else 1300.0,
+        material_id=mat_id,
+    )
+    mj_sim = run_mujoco_drone_digital_twin(
+        name=f"OrganicFPV-{prop_in:.0f}in",
+        auw_g=auw_g,
+        wheelbase_mm=wheelbase,
+        prop_inch=prop_in,
+        bemt_thrust_per_motor_g=float(chosen.metrics["thrust_g"]),
+    )
+
     fits, bed_detail = _bed_fit_check(tuple(bot_tm.extents), printer)
     dfm = _build_dfm_report(
         is_watertight=bool(bot_tm.is_watertight and top_tm.is_watertight),
@@ -874,13 +895,13 @@ def _gen_organic_fpv_drone(
         fits_bed=fits,
         bed_detail=bed_detail,
         printer_name=str(printer.get("name", "Impresora 3D")),
-        extra_note="(Chasis Biónico + 4× Hélices NSGA-II)",
+        extra_note="(Chasis T-Beam + 4× Hélices NSGA-II)",
     )
     winners_list = [dataclasses.asdict(w) if dataclasses.is_dataclass(w) else dict(w) for w in winners_map.values()]
     return {
         "design_hash": design_hash,
         "domain": "fpv_drone",
-        "name": f'Dron Orgánico Completo {prop_in:.0f}" (Chasis Biónico + 4× NSGA-II)',
+        "name": f'Dron Orgánico Completo {prop_in:.0f}" ({prop_style.title()} T-Beam + 4× NSGA-II)',
         "glb_url": f"/api/files/{design_hash}/{glb_path.name}",
         "stl_url": f"/api/files/{design_hash}/{stl_path.name}",
         "threemf_url": f"/api/files/{design_hash}/{threemf_path.name}",
@@ -900,13 +921,16 @@ def _gen_organic_fpv_drone(
             "prop_efficiency_g_per_w": chosen.metrics["efficiency_g_per_w"],
             "prop_noise_dba": chosen.metrics["estimated_noise_dba"],
             "prop_root_sf": chosen.metrics["root_safety_factor"],
+            "flight_time_min": mp_sim["flight_time_min"],
+            "mujoco_score_100": mj_sim.get("mujoco_score_100", 0.0),
+            "mujoco_drop_g": mj_sim.get("drop_test", {}).get("peak_impact_g", 0.0),
             "gen_time_s": round(time.perf_counter() - t0, 2),
         },
         "pareto_winners": winners_list,
         "dfm_audit": dfm,
         "notes": [
-            f"Dron completo orgánico {prop_in:.0f}\": TWR {twr:.2f}:1 ({total_thrust_g:.0f} g empuje NSGA-II / {auw_g:.0f} g AUW).",
-            f"Chasis True-X celular aligerado ({frame_mass_g:.1f} g) + DXF multi-capa CNC + 4 hélices evolucionadas ({chosen.metrics['efficiency_g_per_w']:.2f} g/W).",
+            f"Dron completo orgánico {prop_in:.0f}\": TWR {twr:.2f}:1 ({total_thrust_g:.0f} g / {auw_g:.0f} g AUW) · Autonomía ECM {mp_sim['flight_time_min']:.1f} min.",
+            f"Gemelo Digital MuJoCo 4.0: {mj_sim.get('mujoco_score_100', 0):.1f}/100 ({mj_sim.get('scenarios_passed', 0)}/3 escenarios: ráfaga 55 km/h, corte 1 motor, drop 1.5 m = {mj_sim.get('drop_test', {}).get('peak_impact_g', 0):.1f}G).",
         ],
     }
 

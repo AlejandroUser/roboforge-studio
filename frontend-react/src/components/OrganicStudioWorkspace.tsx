@@ -46,7 +46,17 @@ const METRIC_LABELS: Record<string, string> = {
   prop_efficiency_g_per_w: "Hélice (g/W)",
   prop_noise_dba: "Ruido Hélice (dBA)",
   prop_root_sf: "FS Raíz Hélice",
+  mujoco_score_100: "MuJoCo 4.0 (/100)",
+  mujoco_drop_g: "Drop 1.5m (G)",
+  flight_time_min: "Autonomía ECM (min)",
 };
+
+const CHAMPION_DRONE_PRESETS = [
+  { id: "valkyrie_x5", label: "⚡ Valkyrie-X5", sub: '5" 238 km/h', propInch: 5.0, wheelbaseMm: 215, plateT: 5.0, rpm: 24500, priority: "max_thrust", propStyle: "conventional", tBeamRib: 10.0 },
+  { id: "whisper_t5", label: "🤫 Whisper-T5", sub: '5" Toroidal 65dBA', propInch: 5.0, wheelbaseMm: 220, plateT: 4.5, rpm: 21000, priority: "ultra_quiet", propStyle: "toroidal", tBeamRib: 9.0 },
+  { id: "condor_lr7", label: "🦅 Condor-LR7", sub: '7" Altitud 98/100', propInch: 7.0, wheelbaseMm: 248, plateT: 5.5, rpm: 15500, priority: "max_efficiency", propStyle: "conventional", tBeamRib: 10.5 },
+  { id: "condor_t7", label: "🌀 Condor-T7", sub: '7" Toroidal Híbrido', propInch: 7.0, wheelbaseMm: 248, plateT: 5.5, rpm: 15000, priority: "ultra_quiet", propStyle: "toroidal", tBeamRib: 10.5 },
+];
 
 interface OrganicSidebarProps {
   materials: Record<string, { id?: string; name?: string }>;
@@ -97,7 +107,9 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
   const [priority, setPriority] = useState("max_efficiency");
 
   const [wheelbaseMm, setWheelbaseMm] = useState(215);
-  const [plateT, setPlateT] = useState(4.0);
+  const [plateT, setPlateT] = useState(5.0);
+  const [propStyle, setPropStyle] = useState<"conventional" | "toroidal">("conventional");
+  const [tBeamRibMm, setTBeamRibMm] = useState(9.5);
 
   const runSculpt = async (overridePriority?: string) => {
     setBusy(true);
@@ -149,8 +161,10 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
           prop_inch: propInch,
           wheelbase_mm: wheelbaseMm,
           plate_thickness_mm: plateT,
+          t_beam_rib_mm: tBeamRibMm,
           rpm,
           priority: overridePriority ?? priority,
+          prop_style: propStyle,
         };
       }
 
@@ -369,6 +383,50 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
                 <div className="field-head"><span>Número de Palas</span><span>{blades}p</span></div>
                 <input type="range" min={2} max={4} step={1} value={blades} onChange={(e) => setBlades(Number(e.target.value))} />
               </div>
+            )}
+            {domain === "fpv_drone" && (
+              <>
+                <div className="two-col">
+                  <div className="field-row">
+                    <div className="field-head"><span>Tipo Hélice</span></div>
+                    <select value={propStyle} onChange={(e) => setPropStyle(e.target.value as "conventional" | "toroidal")}>
+                      <option value="conventional">Convencional NSGA-II</option>
+                      <option value="toroidal">Toroidal Cerrada (Sigilo)</option>
+                    </select>
+                  </div>
+                  <div className="field-row">
+                    <div className="field-head"><span>Nervio T-Beam</span><span>{tBeamRibMm.toFixed(1)} mm</span></div>
+                    <input type="range" min={0} max={12} step={0.5} value={tBeamRibMm} onChange={(e) => setTBeamRibMm(Number(e.target.value))} />
+                  </div>
+                </div>
+                <div style={{ marginBottom: 8 }}>
+                  <div style={{ fontSize: 10, color: "var(--muted)", marginBottom: 4, textTransform: "uppercase" }}>
+                    🏆 Presets Campeones Multi-Agente (v15.5)
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                    {CHAMPION_DRONE_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="btn-tool"
+                        style={{ padding: "5px 6px", textAlign: "left", lineHeight: 1.15 }}
+                        onClick={() => {
+                          setPropInch(p.propInch);
+                          setWheelbaseMm(p.wheelbaseMm);
+                          setPlateT(p.plateT);
+                          setRpm(p.rpm);
+                          setPriority(p.priority);
+                          setPropStyle(p.propStyle as "conventional" | "toroidal");
+                          setTBeamRibMm(p.tBeamRib);
+                        }}
+                      >
+                        <strong style={{ fontSize: 10.5, display: "block" }}>{p.label}</strong>
+                        <small style={{ fontSize: 9, opacity: 0.72 }}>{p.sub}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
             )}
           </>
         )}
