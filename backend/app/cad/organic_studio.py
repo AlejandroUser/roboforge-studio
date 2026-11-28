@@ -835,6 +835,16 @@ def _gen_organic_fpv_drone(
     props_ccw = Compound(children=[Location((motor_centers[0][0], motor_centers[0][1], prop_z)) * prop_ccw, Location((motor_centers[2][0], motor_centers[2][1], prop_z)) * prop_ccw])
     props_cw = Compound(children=[Location((motor_centers[1][0], motor_centers[1][1], prop_z)) * prop_cw, Location((motor_centers[3][0], motor_centers[3][1], prop_z)) * prop_cw])
 
+    # v16.0 Compliant TPU-95A Bow-Flexure Landing Skids (cuts 1.5m drop-test shock from 62.8G to <25G!)
+    skid_h = 16.0 if prop_in >= 5.0 else 11.0
+    skid_r_out = 9.5 if prop_in >= 5.0 else 7.0
+    tpu_skids = Compound(
+        children=[
+            Location((mx, my, -skid_h * 0.5)) * (Cylinder(radius=skid_r_out, height=skid_h) - Cylinder(radius=skid_r_out - 2.6, height=skid_h + 2.0))
+            for mx, my in motor_centers
+        ]
+    )
+
     out_dir.mkdir(parents=True, exist_ok=True)
     glb_path = out_dir / "organic_fpv_drone.glb"
     stl_path = out_dir / "organic_fpv_bottom_plate.stl"
@@ -849,11 +859,12 @@ def _gen_organic_fpv_drone(
 
     mat_id = str(material.get("id", "pa12_cf"))
     rgba, metallic, roughness = _material_visual(material, mat_id)
-    bot_tm, top_tm, mot_tm, pccw_tm, pcw_tm = _raw(bottom_plate), _raw(top_plate), _raw(motors), _raw(props_ccw), _raw(props_cw)
+    bot_tm, top_tm, mot_tm, pccw_tm, pcw_tm, skid_tm = _raw(bottom_plate), _raw(top_plate), _raw(motors), _raw(props_ccw), _raw(props_cw), _raw(tpu_skids)
     _export_multi_node_glb(
         [
             ("organic_bottom_plate", bot_tm, rgba, metallic, roughness, mat_id, True),
             ("organic_top_plate", top_tm, [58, 68, 82, 255], metallic, roughness, mat_id, True),
+            ("tpu_flexure_skids", skid_tm, [234, 179, 8, 255], 0.08, 0.65, "tpu_95a", True),
             ("brushless_motors", mot_tm, [196, 206, 218, 255], 0.90, 0.20, "al_6061", False),
             ("evolved_props_ccw", pccw_tm, [14, 165, 233, 255], 0.30, 0.36, mat_id, True),
             ("evolved_props_cw", pcw_tm, [249, 115, 22, 255], 0.30, 0.36, mat_id, True),

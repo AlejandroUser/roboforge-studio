@@ -199,3 +199,70 @@ def generate_field_driven_gyroid(
         threemf_url=f"/api/files/{design_hash}/gyroid_sdf.3mf",
         notes=notes,
     )
+
+
+def build_stress_graded_tpms_core(
+    *,
+    length_mm: float = 110.0,
+    width_mm: float = 24.0,
+    height_mm: float = 16.0,
+    cell_size_mm: float = 10.0,
+    lattice_type: str = "gyroid",
+    min_density: float = 0.24,
+    max_density: float = 0.72,
+    shell_mm: float = 1.6,
+) -> tuple[trimesh.Trimesh, dict[str, Any]]:
+    """RoboForge v16.0 — Stress-Graded TPMS Core (Gyroid or Schwarz-D Diamond) with solid perimeter shell."""
+    pad = 2.0
+    dx = max(0.85, min(1.2, length_mm / 92.0))
+    xs = np.linspace(-pad, length_mm + pad, int(math.ceil((length_mm + 2 * pad) / dx)) + 1, dtype=np.float32)
+    ys = np.linspace(-width_mm * 0.5 - pad, width_mm * 0.5 + pad, int(math.ceil((width_mm + 2 * pad) / dx)) + 1, dtype=np.float32)
+    zs = np.linspace(-height_mm * 0.5 - pad, height_mm * 0.5 + pad, int(math.ceil((height_mm + 2 * pad) / dx)) + 1, dtype=np.float32)
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+
+    qx = np.abs(X - length_mm * 0.5) - length_mm * 0.5
+    qy = np.abs(Y) - width_mm * 0.5
+    qz = np.abs(Z) - height_mm * 0.5
+    sdf_box = np.maximum(np.maximum(qx, qy), qz)
+
+    k = (2.0 * np.pi) / max(cell_size_mm, 5.0)
+    if lattice_type.strip().lower() == "schwarz_d":
+        tpms = (
+            np.sin(k * X) * np.sin(k * Y) * np.sin(k * Z)
+            + np.sin(k * X) * np.cos(k * Y) * np.cos(k * Z)
+            + np.cos(k * X) * np.sin(k * Y) * np.cos(k * Z)
+            + np.cos(k * X) * np.cos(k * Y) * np.sin(k * Z)
+        )
+    else:
+        tpms = (
+            np.sin(k * X) * np.cos(k * Y)
+            + np.sin(k * Y) * np.cos(k * Z)
+            + np.sin(k * Z) * np.cos(k * X)
+        )
+
+    u = np.clip(X / max(length_mm, 1.0), 0.0, 1.0)
+    local_rho = min_density + (max_density - min_density) * ((1.0 - u) ** 1.2)
+    thresh = 1.45 * local_rho
+    sdf_lattice = (np.abs(tpms) - thresh) * (cell_size_mm / (2.0 * np.pi))
+
+    sdf_shell = np.maximum(sdf_box, -(sdf_box + shell_mm))
+    sdf_core = np.maximum(sdf_box, sdf_lattice)
+    sdf_final = np.minimum(sdf_shell, sdf_core)
+
+    verts, faces, _, _ = marching_cubes(sdf_final, level=0.0, spacing=(xs[1] - xs[0], ys[1] - ys[0], zs[1] - zs[0]))
+    verts += np.array([xs[0], ys[0], zs[0]], dtype=np.float64)
+    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    trimesh.repair.fix_normals(mesh)
+
+    inside_mask = sdf_final <= 0.0
+    n_x = inside_mask.shape[0]
+    root_fill = float(np.mean(inside_mask[: max(2, n_x // 4)]))
+    tip_fill = float(np.mean(inside_mask[max(2, (3 * n_x) // 4) :]))
+    return mesh, {
+        "lattice_type": lattice_type,
+        "is_watertight": bool(mesh.is_watertight),
+        "volume_mm3": round(abs(float(mesh.volume)), 1),
+        "root_fill_ratio": round(root_fill, 3),
+        "tip_fill_ratio": round(tip_fill, 3),
+        "triangles": int(len(mesh.faces)),
+    }

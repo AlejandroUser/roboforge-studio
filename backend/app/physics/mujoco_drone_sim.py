@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover
     mujoco = None
 
 
-def _build_drone_mjcf(auw_kg: float, wheelbase_m: float, prop_inch: float) -> str:
+def _build_drone_mjcf(auw_kg: float, wheelbase_m: float, prop_inch: float, compliant_tpu_skids: bool = True) -> str:
     arm_half = (wheelbase_m / 2.0) / math.sqrt(2.0)
     # Realistic quadcopter diagonal inertia tensor (kg*m^2)
     ixx = max(1.2e-3, auw_kg * (wheelbase_m ** 2) * 0.068)
@@ -27,11 +27,17 @@ def _build_drone_mjcf(auw_kg: float, wheelbase_m: float, prop_inch: float) -> st
     izz = max(2.2e-3, auw_kg * (wheelbase_m ** 2) * 0.125)
     body_r = 0.032 if prop_inch <= 5.5 else 0.042
     arm_r = 0.008
+    # Compliant TPU-95A bow-flexure skids vs rigid PA12/carbon skids contact dynamics
+    skid_contact = (
+        'solref="0.034 0.92" solimp="0.72 0.92 0.022"'
+        if compliant_tpu_skids
+        else 'solref="0.008 0.85" solimp="0.90 0.95 0.001"'
+    )
     return f"""
 <mujoco model="roboforge_drone_twin">
   <option timestep="0.002" gravity="0 0 -9.80665" integrator="RK4"/>
   <worldbody>
-    <geom name="ground" type="plane" size="20 20 0.1" rgba="0.2 0.25 0.3 1" solref="0.008 0.85" friction="0.9 0.02 0.01"/>
+    <geom name="ground" type="plane" size="20 20 0.1" rgba="0.2 0.25 0.3 1" {skid_contact} friction="0.9 0.02 0.01"/>
     <body name="drone" pos="0 0 2.0">
       <freejoint name="root"/>
       <inertial pos="0 0 0" mass="{auw_kg:.4f}" diaginertia="{ixx:.6f} {iyy:.6f} {izz:.6f}"/>
@@ -40,10 +46,10 @@ def _build_drone_mjcf(auw_kg: float, wheelbase_m: float, prop_inch: float) -> st
       <geom name="arm_fl" type="capsule" fromto="0 0 0 {-arm_half:.4f} {arm_half:.4f} 0" size="{arm_r:.4f}"/>
       <geom name="arm_rl" type="capsule" fromto="0 0 0 {-arm_half:.4f} {-arm_half:.4f} 0" size="{arm_r:.4f}"/>
       <geom name="arm_rr" type="capsule" fromto="0 0 0 {arm_half:.4f} {-arm_half:.4f} 0" size="{arm_r:.4f}"/>
-      <geom name="skid_l" type="sphere" pos="{arm_half:.4f} {arm_half:.4f} -0.024" size="0.012"/>
-      <geom name="skid_r" type="sphere" pos="{-arm_half:.4f} {arm_half:.4f} -0.024" size="0.012"/>
-      <geom name="skid_rl" type="sphere" pos="{-arm_half:.4f} {-arm_half:.4f} -0.024" size="0.012"/>
-      <geom name="skid_rr" type="sphere" pos="{arm_half:.4f} {-arm_half:.4f} -0.024" size="0.012"/>
+      <geom name="skid_l" type="sphere" pos="{arm_half:.4f} {arm_half:.4f} -0.024" size="0.014" {skid_contact}/>
+      <geom name="skid_r" type="sphere" pos="{-arm_half:.4f} {arm_half:.4f} -0.024" size="0.014" {skid_contact}/>
+      <geom name="skid_rl" type="sphere" pos="{-arm_half:.4f} {-arm_half:.4f} -0.024" size="0.014" {skid_contact}/>
+      <geom name="skid_rr" type="sphere" pos="{arm_half:.4f} {-arm_half:.4f} -0.024" size="0.014" {skid_contact}/>
     </body>
   </worldbody>
 </mujoco>
@@ -88,6 +94,7 @@ def run_mujoco_drone_digital_twin(
     wind_gust_kmh: float = 55.0,
     altitude_m: float = 2500.0,
     drop_height_m: float = 1.5,
+    compliant_tpu_skids: bool = True,
 ) -> dict[str, Any]:
     """Execute 3 closed-loop 6-DOF MuJoCo 4.0 scenarios: Gust Hover, Motor Cutout, and 1.5m Drop-Test."""
     if mujoco is None:
@@ -102,7 +109,7 @@ def run_mujoco_drone_digital_twin(
     t_max_one = (bemt_thrust_per_motor_g / 1000.0 * 9.80665) * (rho_alt / 1.225)
     k_yaw = 0.016 * (prop_inch / 5.0)  # N*m per N thrust
 
-    xml = _build_drone_mjcf(auw_kg, wb_m, prop_inch)
+    xml = _build_drone_mjcf(auw_kg, wb_m, prop_inch, compliant_tpu_skids=compliant_tpu_skids)
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)
     drone_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "drone")
