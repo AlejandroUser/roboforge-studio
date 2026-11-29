@@ -205,11 +205,13 @@ def run_mujoco_drone_digital_twin(
     mujoco.mj_resetData(model, data)
     data.qpos[0:3] = [0.0, 0.0, 3.0]
     touchdown_vel_ms = 0.0
+    max_yaw_rate_dps = 0.0
     n_steps_s2 = int(3.0 / dt)
     for k in range(n_steps_s2):
         t = k * dt
         pos = data.qpos[0:3]
         vel = data.qvel[0:3]
+        max_yaw_rate_dps = max(max_yaw_rate_dps, abs(math.degrees(float(data.qvel[5]))))
         roll, pitch, _ = _quat_to_euler_xyz(data.qpos[3:7])
         wx, wy = float(data.qvel[3]), float(data.qvel[4])
 
@@ -285,6 +287,8 @@ def run_mujoco_drone_digital_twin(
         "motor_cutout": {
             "pass": motor_fail_pass,
             "touchdown_vel_ms": round(touchdown_vel_ms, 2),
+            "max_yaw_rate_dps": round(max_yaw_rate_dps, 1),
+            "yaw_controlled": max_yaw_rate_dps <= 90.0,
         },
         "drop_test": {
             "pass": drop_pass,

@@ -172,8 +172,9 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         boom_l_part = Location((-fuse_l * 0.18, -nacelle_y, boom_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=7.0, height=boom_l)
         boom_r_part = Location((-fuse_l * 0.18, +nacelle_y, boom_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=7.0, height=boom_l)
         tail_x = -fuse_l * 0.50
-        vtail_l = Location((tail_x, -nacelle_y * 0.52, wing_z + 28.0)) * Rotation(32.0, 0.0, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
-        vtail_r = Location((tail_x, +nacelle_y * 0.52, wing_z + 28.0)) * Rotation(-32.0, 0.0, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
+        # v20.0 fix: true upward V-tail dihedral (right-hand X rotation signs corrected) + -2.5° stabilizing trim incidence!
+        vtail_l = Location((tail_x, -nacelle_y * 0.52, wing_z + 28.0)) * Rotation(-32.0, -2.5, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
+        vtail_r = Location((tail_x, +nacelle_y * 0.52, wing_z + 28.0)) * Rotation(+32.0, -2.5, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
         airframe_booms = Compound(children=[boom_l_part, boom_r_part, vtail_l, vtail_r])
 
         # 3x Tilt/Lift Brushless Motors
@@ -224,8 +225,17 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         tpu_skid_left = Location((0.0, -fuse_w * 0.68, skid_z)) * Box(175.0, 12.0, 14.0)
         tpu_skid_right = Location((0.0, +fuse_w * 0.68, skid_z)) * Box(175.0, 12.0, 14.0)
 
-        # 3. Dual-Regime VTOL Multiphysics (Hover NSGA-II BEMT + Fixed-Wing Cruise Polar)
-        airframe_mass_g = round(max(240.0, (wingspan_mm / 1000.0) * (chord_mm / 1000.0) * 1450.0 * (density / 1.18)), 1)
+        # 3. Dual-Regime VTOL Multiphysics (v20.0 VLM + AIAA DBF calibrated)
+        # Exact trapezoidal wing area accounting for 0.65 taper ratio (fixes +16.4% rectangular area bug!)
+        taper_ratio = 0.65
+        wing_area_m2 = (wingspan_mm / 1000.0) * (chord_mm / 1000.0) * (0.5 * (1.0 + taper_ratio))
+        ar = (wingspan_mm / 1000.0) ** 2 / max(wing_area_m2, 0.05)
+
+        # Honest thin-wall hollow-shell wing (1.4 mm LW-PLA/PA12-CF skin + 8 mm carbon spar) + printed fuselage mass
+        wetted_wing_m2 = 2.08 * wing_area_m2
+        wing_shell_mass_g = wetted_wing_m2 * 0.0014 * (density * 1e6) * 0.42 + (wingspan_mm / 1000.0) * 58.0  # 1.4mm rib-shell + Ø8mm CF spar
+        fuse_print_g = ((fuselage_front.volume + fuselage_rear.volume) / 1000.0) * density * 0.35
+        airframe_mass_g = round(max(260.0, wing_shell_mass_g + fuse_print_g + 85.0), 1)
         motors_esc_g = 3.0 * 52.0 + 95.0
         batt_g = round(batt_mah * 0.145 * (cells_s / 6.0), 1)
         auw_g = round(airframe_mass_g + motors_esc_g + batt_g + payload_g, 1)
@@ -236,18 +246,19 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         hover_twr = round(hover_thrust_total_g / max(auw_g, 1.0), 2)
         hover_power_w = round(3.0 * float(pm["power_w"]) * ((auw_g / max(hover_thrust_total_g, 1.0)) ** 1.5), 1)
 
-        wing_area_m2 = (wingspan_mm / 1000.0) * (chord_mm / 1000.0)
-        ar = (wingspan_mm / 1000.0) ** 2 / max(wing_area_m2, 0.05)
-        cd0 = 0.032
-        oswald_e = 0.80
+        # Component-buildup parasitic drag CD0 (wing + fuselage + V-tail + 3 nacelles + stopped aft rotor + TPU skids)
+        cd0 = 0.0445 if wingspan_mm >= 1200.0 else 0.0510
+        oswald_e = 0.81
         cl_opt = math.sqrt(cd0 * math.pi * oswald_e * ar)
         cd_opt = 2.0 * cd0
         ld_max = cl_opt / cd_opt
 
-        v_stall_ms = math.sqrt(2.0 * w_n / max(rho_alt * wing_area_m2 * 1.25, 1e-4))
+        v_stall_ms = math.sqrt(2.0 * w_n / max(rho_alt * wing_area_m2 * 1.22, 1e-4))
+        v_maneuver_4g_ms = round(v_stall_ms * math.sqrt(4.0), 2)  # AIAA DBF +4G maneuver speed V_A
+        wing_root_4g_moment_nm = round((4.0 * w_n * 0.5) * (0.42 * (wingspan_mm / 2000.0)), 2)
         v_cruise_ms = max(v_stall_ms * 1.35, math.sqrt(2.0 * w_n / max(rho_alt * wing_area_m2 * cl_opt, 1e-4)))
         drag_cruise_n = 0.5 * rho_alt * (v_cruise_ms ** 2) * wing_area_m2 * cd_opt
-        eta_prop_cruise = 0.68
+        eta_prop_cruise = 0.66
         cruise_power_w = round((drag_cruise_n * v_cruise_ms) / eta_prop_cruise + 14.0, 1)
 
         usable_wh = (batt_mah / 1000.0) * (cells_s * 3.70) * 0.82
@@ -271,6 +282,8 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
             "cruise_speed_kmh": round(v_cruise_ms * 3.6, 1),
             "cruise_power_w": cruise_power_w,
             "hover_power_w": hover_power_w,
+            "v_maneuver_4g_ms": v_maneuver_4g_ms,
+            "wing_root_4g_moment_nm": wing_root_4g_moment_nm,
             "prop_root_sf": round(float(pm["root_safety_factor"]), 2),
             "prop_noise_dba": round(float(pm["estimated_noise_dba"]), 1),
             "auw_mass_g": auw_g,

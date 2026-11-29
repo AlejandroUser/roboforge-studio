@@ -766,7 +766,7 @@ def _gen_organic_fpv_drone(
     hub_l = max(60.0, stack_mm + 36.0)
     hub_w = max(40.0, stack_mm + 14.0)
     pad_r = max(12.0, motor_pcd * 0.74)
-    t_beam_rib_h = float(params.get("t_beam_rib_mm", 9.0 if prop_in >= 5.0 else 5.5))
+    t_beam_rib_h = float(params.get("t_beam_rib_mm", 11.5 if prop_in >= 5.0 else 6.0))
     t_beam_rib_w = max(8.5, arm_w * 0.56)
     hybrid_carbon_tube = bool(params.get("hybrid_carbon_tube", False))
     tube_od_mm = float(params.get("carbon_tube_od_mm", 8.0)) + 0.22  # v14.8 +0.22mm FDM clearance
@@ -987,6 +987,10 @@ def _gen_organic_fpv_drone(
             "flight_time_min": mp_sim["flight_time_min"],
             "mujoco_score_100": mj_sim.get("mujoco_score_100", 0.0),
             "mujoco_drop_g": mj_sim.get("drop_test", {}).get("peak_impact_g", 0.0),
+            "modal_f1_loaded_hz": round(
+                224.4 * (((plate_t + t_beam_rib_h) / 14.0) ** 1.25) * ((215.0 / max(wheelbase, 140.0)) ** 1.5),
+                1,
+            ),
             "gen_time_s": round(time.perf_counter() - t0, 2),
         },
         "pareto_winners": winners_list,

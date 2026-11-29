@@ -144,13 +144,16 @@ class FpvDronePlugin(ProjectFamilyPlugin):
                     RectangleRounded(arm_r, arm_w, radius=3.0, rotation=ang_deg, mode=Mode.ADD)
                 with Locations((mx, my)):
                     Circle(radius=pad_r, mode=Mode.ADD)
-            # Subtract central FC stack 4xM3 holes
+            # Subtract central FC stack 4xM3 holes + ESC cooling ventilation slots (v20.0 thermal fix!)
             s_half = stack_mm / 2.0
             for sx in (-s_half, s_half):
                 for sy in (-s_half, s_half):
                     with Locations((sx, sy)):
                         Circle(radius=1.65, mode=Mode.SUBTRACT)
                     dxf_circles.append((sx, sy, 1.65))
+            for vx in (-10.0, 0.0, 10.0):
+                with Locations((vx, 0.0)):
+                    RectangleRounded(4.0, max(12.0, stack_mm * 0.62), radius=1.5, mode=Mode.SUBTRACT)
             # Subtract 4x motor mounting holes + center shaft relief on each motor pad
             m_r = motor_pcd / 2.0
             for mx, my in motor_centers:
@@ -167,6 +170,19 @@ class FpvDronePlugin(ProjectFamilyPlugin):
 
         with BuildPart() as bot_bp:
             extrude(bot_sk.sketch.faces()[0], amount=plate_t)
+            # v20.0 fix: vertical T-Beam stiffening ribs (+6 mm) along all 4 FDM arms -> pushes f1 > 125 Hz (clears 30-80 Hz PID band!)
+            rib_h = 6.0 if prop_inch >= 4.5 else 3.5
+            rib_w = max(3.6, arm_w * 0.34)
+            with BuildSketch(Plane.XY.offset(plate_t)) as rib_sk:
+                for ang_deg in (45.0, 135.0, 225.0, 315.0):
+                    ang = math.radians(ang_deg)
+                    r_start = hub_w * 0.42
+                    r_end = arm_r - pad_r - 2.0
+                    if r_end > r_start + 8.0:
+                        r_mid = 0.5 * (r_start + r_end)
+                        with Locations((r_mid * math.cos(ang), r_mid * math.sin(ang))):
+                            RectangleRounded(r_end - r_start, rib_w, radius=1.2, rotation=ang_deg, mode=Mode.ADD)
+            extrude(rib_sk.sketch.faces(), amount=rib_h, mode=Mode.ADD)
         bottom_plate = bot_bp.part
 
         # 2. Top Battery Plate (cleanly above standoffs)

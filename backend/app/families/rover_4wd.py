@@ -65,6 +65,20 @@ ROVER_PRESETS: dict[str, dict[str, Any]] = {
             "battery_wh": 66.0,
         },
     },
+    "urc_mars_6wd": {
+        "id": "urc_mars_6wd",
+        "name": "Mars URC 6WD Rocker-Bogie (6× Planetario · Alta Pendiente)",
+        "subtitle": "6 Ruedas Rocker-Bogie Ø70 mm · 6× 2.0 N·m (12 N·m) · Pendiente 35° Arena",
+        "defaults": {
+            "length_mm": 244.0,
+            "width_mm": 190.0,
+            "wheel_d_mm": 70.0,
+            "motor_torque_nm": 2.0,
+            "motor_rpm": 140.0,
+            "battery_wh": 180.0,
+            "suspension_mode": "rocker_bogie",
+        },
+    },
 }
 
 
@@ -122,7 +136,7 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
         chassis_lower = low_bp.part
 
         # Add 4 motor mount side ribs underneath lower deck (still single connected body!)
-        axle_x = length * 0.30
+        axle_x = length * (0.37 if suspension_mode == "rocker_bogie" else 0.30)
         for sx in (-axle_x, axle_x):
             for sy in (-width / 2.0 + 6.0, width / 2.0 - 6.0):
                 rib = Location((sx, sy, z_low - 8.0)) * Box(24.0, 8.0, 18.0)
@@ -170,9 +184,11 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
         rot_wheel = Location((0.0, 0.0, 0.0), (90.0, 0.0, 0.0))
         extra_y_clear = 12.0 if suspension_mode in ("rocker_bogie", "ackerman") else 4.0
         wheel_y_off = width / 2.0 + wheel_w / 2.0 + extra_y_clear
+        # v20.0 fix: true 6WD wheel layout (front, middle bogie, rear) when suspension_mode == 'rocker_bogie'!
+        wheel_xs = (-axle_x, 0.0, axle_x) if suspension_mode == "rocker_bogie" else (-axle_x, axle_x)
         wheel_solids = [
             Location((sx, sy, wheel_r)) * (rot_wheel * (Location((0.0, 0.0, -wheel_w / 2.0)) * rover_wheel_raw))
-            for sx in (-axle_x, axle_x)
+            for sx in wheel_xs
             for sy in (-wheel_y_off, wheel_y_off)
         ]
         wheels_4wd = Compound(children=wheel_solids)
@@ -303,10 +319,10 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
                 category_label="Chasis Impreso 3D",
                 part_code="ROV-WHL-04",
                 part_name="rover_wheel",
-                spec=f"Rueda imprimible Ø{wheel_d:.0f} mm × {wheel_w:.0f} mm (x4)",
-                qty=4,
+                spec=f"Rueda imprimible Ø{wheel_d:.0f} mm × {wheel_w:.0f} mm (x{6 if suspension_mode == 'rocker_bogie' else 4})",
+                qty=6 if suspension_mode == "rocker_bogie" else 4,
                 unit_cost_usd=2.50,
-                total_cost_usd=10.00,
+                total_cost_usd=15.00 if suspension_mode == "rocker_bogie" else 10.00,
             ),
             MasterBomItem(
                 category="actuators_reducers",
@@ -351,7 +367,7 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
             *extra_nodes,
         ]
         printable_parts = {
-            "chassis_lower": chassis_lower,
+            "chassis_lower": Location((0.0, 0.0, 0.0), (180.0, 0.0, 0.0)) * chassis_lower,
             "chassis_upper": chassis_upper,
             "lidar_turret": lidar_turret,
             "rover_wheel": rover_wheel_raw,

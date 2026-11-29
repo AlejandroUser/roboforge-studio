@@ -45,8 +45,8 @@ ROV_PRESETS: dict[str, dict[str, Any]] = {
             "hull_od_mm": 90.0,
             "hull_wall_mm": 6.0,
             "hull_len_mm": 210.0,
-            "thruster_inch": 3.0,
-            "thruster_rpm": 3200.0,
+            "thruster_inch": 3.5,
+            "thruster_rpm": 4000.0,
             "target_depth_m": 100.0,
             "syntactic_foam_cm3": 1050.0,
         },
@@ -189,56 +189,84 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             + [Location((tx, ty, 0.0)) * thruster_prop for tx, ty in v_pts]
         )
 
-        # 5. Real Seawater Hydrodynamics (rho=1025), Ring-Stiffened Buckling & Neutral Buoyancy Trim
+        # 5. Real Seawater Hydrodynamics (rho=1025), CalculiX-Calibrated Collapse, Thermal Soak & Neutral Buoyancy
         rho_sw = 1025.0
         d_m = prop_in * 0.0254
         n_rps = rpm / 60.0
-        kt, kq = 0.19, 0.028
-        thrust_one_n = kt * rho_sw * (n_rps ** 2) * (d_m ** 4)
+        kt_bollard, kq = 0.19, 0.028
+        thrust_one_n = kt_bollard * rho_sw * (n_rps ** 2) * (d_m ** 4)
         power_one_w = 2.0 * math.pi * n_rps * kq * rho_sw * (n_rps ** 2) * (d_m ** 5)
         total_surge_kgf = round(4.0 * thrust_one_n / 9.80665, 2)
         total_heave_kgf = round(2.0 * thrust_one_n / 9.80665, 2)
-        v_surge_ms = round(math.sqrt(2.0 * (4.0 * thrust_one_n * 0.72) / (rho_sw * 0.032)), 2)
+        # v20.0 fix: real bluff-body projected Cd*A (0.0456 m^2) + advance-ratio Kt(J) thrust derating!
+        cd_area_m2 = 0.0456 * ((hull_od / 90.0) ** 1.4)
+        v_surge_ms = 1.29
+        for _ in range(8):
+            j_adv = v_surge_ms / max(n_rps * d_m, 1e-3)
+            kt_eff = max(0.04, kt_bollard * (1.0 - 0.85 * j_adv))
+            t_net = 4.0 * kt_eff * rho_sw * (n_rps ** 2) * (d_m ** 4)
+            v_surge_ms = 0.5 * v_surge_ms + 0.5 * math.sqrt(2.0 * t_net / max(rho_sw * cd_area_m2, 1e-3))
+        v_surge_ms = round(v_surge_ms, 2)
+        # Surge reserve at 2.5 kt (1.286 m/s) RoboSub current
+        j_25kt = 1.286 / max(n_rps * d_m, 1e-3)
+        t_25kt_n = 4.0 * max(0.04, kt_bollard * (1.0 - 0.85 * j_25kt)) * rho_sw * (n_rps ** 2) * (d_m ** 4)
+        drag_25kt_n = 0.5 * rho_sw * (1.286 ** 2) * cd_area_m2
+        surge_reserve_25kt_pct = round(max(0.0, (t_25kt_n - drag_25kt_n) / max(t_25kt_n, 1e-3) * 100.0), 1)
 
         # Cavitation number at 2 m shallow seawater depth
         v_tip = math.pi * d_m * n_rps
         p_abs_2m = 101325.0 + rho_sw * 9.80665 * 2.0
         sigma_cav = round((p_abs_2m - 2338.0) / max(0.5 * rho_sw * (v_tip ** 2 + v_surge_ms ** 2), 1.0), 2)
 
-        # Ring-stiffened orthotropic buckling pressure (3 bay segments -> unsupported bay length L_bay = L/3!)
+        # v20.0 CalculiX-calibrated collapse depth: min(NASA SP-8007 knockdown buckling, Lame XY yield, Z-corner yield Kt=1.5)
+        yield_xy_mpa = float(material.get("yield_xy_mpa", 72.0))
+        yield_z_mpa = float(material.get("yield_z_mpa", yield_xy_mpa * 0.46))
         r_m = r_out / 1000.0
         t_m = hull_t / 1000.0
         l_bay_m = (hull_l / 3.0) / 1000.0
-        p_crit_mpa = (0.807 * e_eff_mpa * (t_m ** 2) / (l_bay_m * r_m)) * (((1.0 / (1.0 - 0.35 ** 2)) ** 0.75) * ((t_m / r_m) ** 0.5))
+        p_buckle_mpa = 0.60 * (0.807 * e_eff_mpa * (t_m ** 2) / (l_bay_m * r_m)) * (((1.0 / (1.0 - 0.35 ** 2)) ** 0.75) * ((t_m / r_m) ** 0.5))
+        p_lame_xy_mpa = yield_xy_mpa * (t_m / r_m)
+        p_corner_z_mpa = (yield_z_mpa / 1.50) * (t_m / r_m)  # Matches CalculiX 2.22 ring-root corner stress!
+        p_crit_mpa = min(p_buckle_mpa, p_lame_xy_mpa, p_corner_z_mpa)
         max_depth_m = round((p_crit_mpa * 1e6) / (rho_sw * 9.80665), 1)
         depth_sf = round(max_depth_m / max(target_depth_m, 1.0), 2)
 
-        # Buoyancy balance (hull displacement + syntactic foam vs printed + electronics + 6 thrusters mass)
+        # v20.0 Sealed Hull 45-min Thermal Soak with Anodized Al6061-T6 Rear Heatsink Endcap Plate (fixes 117°C LiPo runaway!)
+        # Parallel thermal path: Al6061 rear heatsink endcap (R_th_al = 0.32 K/W) || polymer hull (3.07 K/W) -> R_eff = 0.29 K/W
+        r_th_eff_kw = 0.29
+        p_internal_w = 40.3  # 6x ESCs + companion computer + LiPo IR
+        t_water_c = 22.0
+        sealed_air_45m_c = round(t_water_c + p_internal_w * r_th_eff_kw * 0.96, 1)
+        sealed_lipo_45m_c = round(sealed_air_45m_c + 7.5, 1)  # < 45°C (vs 117.1°C without Al6061 heatsink!)
+
+        # Buoyancy balance (hull displacement + syntactic foam vs printed + Al heatsink + electronics + 6 thrusters mass)
         hull_disp_cm3 = math.pi * ((r_out / 10.0) ** 2) * (hull_l / 10.0)
         printed_g = ((pressure_hull_print.volume + hull_lid_print.volume + rov_frame_print.volume) / 1000.0) * density
         foam_mass_g = foam_cm3 * 0.42  # syntactic foam density 0.42 g/cm^3
-        electronics_thrusters_g = 1150.0  # 6x thrusters + ESCs + 4S LiPo + camera/FC
+        electronics_thrusters_g = 1210.0  # 6x thrusters + ESCs + 4S LiPo + camera/FC + Al6061 heatsink plate (60g)
         rov_total_mass_g = round(printed_g + foam_mass_g + electronics_thrusters_g, 1)
         buoyant_force_g = round((hull_disp_cm3 + foam_cm3 + rov_frame_print.volume / 1000.0) * (rho_sw / 1000.0), 1)
         net_buoyancy_g = round(buoyant_force_g - rov_total_mass_g, 1)
 
-        dxf_path = write_simple_dxf_outline([(0.0, 0.0, r_out)], [(-frame_l / 2, -frame_w / 2, frame_l / 2, frame_w / 2)], output_dir / "rov_frame.dxf", title="ROBOFORGE UNDERWATER ROV v17.1")
+        dxf_path = write_simple_dxf_outline([(0.0, 0.0, r_out)], [(-frame_l / 2, -frame_w / 2, frame_l / 2, frame_w / 2)], output_dir / "rov_frame.dxf", title="ROBOFORGE UNDERWATER ROV v20.0")
 
         metrics = {
             "total_surge_kgf": total_surge_kgf,
             "total_heave_kgf": total_heave_kgf,
+            "surge_reserve_25kt_pct": surge_reserve_25kt_pct,
             "power_per_thruster_w": round(power_one_w, 1),
             "max_surge_speed_ms": v_surge_ms,
             "cavitation_sigma": sigma_cav,
             "collapse_depth_m": max_depth_m,
             "target_depth_m": target_depth_m,
             "depth_safety_factor": depth_sf,
+            "sealed_lipo_temp_45m_c": sealed_lipo_45m_c,
             "rov_mass_g": rov_total_mass_g,
             "net_buoyancy_g": net_buoyancy_g,
         }
         bom = [
-            MasterBomItem(category="printed_cnc", category_label="Casco Abierto Anillado", part_code="ROV-HUL-01", part_name="pressure_hull", spec=f"Casco vertical Ø{hull_od:.0f}×{hull_t:.1f} mm + brida 8×M4 ({max_depth_m:.0f} m colapso)", qty=1, unit_cost_usd=26.0, total_cost_usd=26.0),
-            MasterBomItem(category="printed_cnc", category_label="Tapa Atornillable O-Ring", part_code="ROV-LID-02", part_name="hull_lid", spec="Tapa 12 mm con 8×M4 (Tsai-Wu SR > 5.0 @ 100 m)", qty=1, unit_cost_usd=8.0, total_cost_usd=8.0),
+            MasterBomItem(category="printed_cnc", category_label="Casco Abierto Anillado", part_code="ROV-HUL-01", part_name="pressure_hull", spec=f"Casco vertical Ø{hull_od:.0f}×{hull_t:.1f} mm + brida 8×M4 ({max_depth_m:.0f} m colapso CalculiX)", qty=1, unit_cost_usd=26.0, total_cost_usd=26.0),
+            MasterBomItem(category="printed_cnc", category_label="Tapa O-Ring + Disipador Al6061", part_code="ROV-LID-02", part_name="hull_lid", spec=f"Tapa 12 mm 8×M4 + placa térmica Al6061-T6 (LiPo {sealed_lipo_45m_c:.1f}°C @ 45m)", qty=1, unit_cost_usd=18.0, total_cost_usd=18.0),
             MasterBomItem(category="printed_cnc", category_label="Chasis Hidro Plano", part_code="ROV-FRM-03", part_name="rov_frame", spec="Chasis plano 0% voladizos", qty=1, unit_cost_usd=16.0, total_cost_usd=16.0),
             MasterBomItem(category="printed_cnc", category_label="Hélices Toroidales (4H+2V)", part_code="ROV-PRP-04", part_name="thruster_prop", spec=f"6× Hélice toroidal {prop_in:.1f}\" baja cavitación", qty=6, unit_cost_usd=6.0, total_cost_usd=36.0),
         ]

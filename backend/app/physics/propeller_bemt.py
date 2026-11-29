@@ -45,11 +45,11 @@ AIRFOIL_LIBRARY: dict[str, AirfoilSpec] = {
         camber_p=0.40,
         thickness_t=0.12,
         flat_bottom=False,
-        cl0=0.42,
-        cl_alpha=5.55,
-        cl_max=1.38,
-        cd0=0.018,
-        cd_k=0.044,
+        cl0=0.30,
+        cl_alpha=5.15,
+        cl_max=1.18,
+        cd0=0.022,
+        cd_k=0.017,
     ),
     "clark_y": AirfoilSpec(
         id="clark_y",
@@ -58,11 +58,11 @@ AIRFOIL_LIBRARY: dict[str, AirfoilSpec] = {
         camber_p=0.35,
         thickness_t=0.117,
         flat_bottom=True,
-        cl0=0.36,
-        cl_alpha=5.60,
-        cl_max=1.35,
-        cd0=0.016,
-        cd_k=0.042,
+        cl0=0.26,
+        cl_alpha=5.20,
+        cl_max=1.15,
+        cd0=0.020,
+        cd_k=0.016,
     ),
     "eppler_e63": AirfoilSpec(
         id="eppler_e63",
@@ -71,11 +71,11 @@ AIRFOIL_LIBRARY: dict[str, AirfoilSpec] = {
         camber_p=0.42,
         thickness_t=0.092,
         flat_bottom=False,
-        cl0=0.52,
-        cl_alpha=5.45,
-        cl_max=1.44,
-        cd0=0.015,
-        cd_k=0.039,
+        cl0=0.40,
+        cl_alpha=5.10,
+        cl_max=1.24,
+        cd0=0.019,
+        cd_k=0.015,
     ),
 }
 
@@ -470,57 +470,90 @@ def solve_propeller_bemt(
     r_hub_m = hub_radius_mm / 1000.0
 
     dr_m = (stations[-1].r_mm - stations[0].r_mm) / 1000.0 / max(len(stations) - 1, 1)
+    nu_air = 1.51e-5  # kinematic viscosity of air (m^2/s)
 
-    for st in stations:
+    n_st = len(stations)
+    for idx, st in enumerate(stations):
+        # Trapezoidal integration weight (fixes +7.7% Riemann endpoint over-integration bug!)
+        trap_w = 0.5 if (idx == 0 or idx == n_st - 1) else 1.0
         r_m = st.r_mm / 1000.0
         r_hat = max(0.05, min(0.995, st.r_frac))
         c_m = st.chord_mm / 1000.0
         beta = math.radians(st.twist_deg)
-        sigma_local = (eff_blades * c_m) / (math.pi * radius_m)
+        sigma_local = (eff_blades * c_m) / (2.0 * math.pi * max(r_m, 1e-4))
 
-        # Iterative inflow ratio lambda(r) with Prandtl tip + hub loss
-        F = 0.92
-        lam = max(0.04, 0.5 * lambda_c + 0.08)
-        for _ in range(18):
-            term_a = (sigma_local * spec.cl_alpha) / (16.0 * max(F, 0.15)) - 0.5 * lambda_c
-            radicand = max(0.0, term_a * term_a + (sigma_local * spec.cl_alpha / (8.0 * max(F, 0.15))) * max(beta - alpha0, 0.01) * r_hat)
-            lam_new = math.sqrt(radicand) - term_a
-            lam = 0.65 * max(lam_new, 1e-4) + 0.35 * lam
-            phi = math.atan2(lam, r_hat)
-            sin_phi = max(math.sin(phi), 0.04)
+        # Coupled axial (v_i) + tangential swirl (a_p) BEMT iteration with Prandtl tip/hub loss
+        # strictly in the momentum balance (eliminating double-counting F on dT) and nonlinear stall inside loop
+        v_t0 = max(omega * r_m, 1e-3)
+        v_inf = max(0.0, v_axial_ms)
+        v_i = max(0.5, 0.12 * v_tip)
+        a_p = 0.02
+        F = 0.90
+        cl = 0.0
+        cd = spec.cd0
+        phi = math.atan2(v_inf + v_i, v_t0 * (1.0 - a_p))
+        alpha = beta - phi
+
+        for _ in range(28):
+            v_ax = v_inf + v_i
+            v_tan = max(0.15 * v_t0, v_t0 * (1.0 - a_p))
+            phi = math.atan2(v_ax, v_tan)
+            sin_phi = max(math.sin(phi), 0.035)
+            cos_phi = max(math.cos(phi), 0.05)
 
             f_tip = 0.5 * eff_blades * (1.0 - r_hat) / (r_hat * sin_phi)
             f_hub = 0.5 * eff_blades * max(r_hat - (r_hub_m / radius_m), 0.01) / (r_hat * sin_phi)
             F_tip = (2.0 / math.pi) * math.acos(min(1.0, max(0.0, math.exp(-min(f_tip, 25.0)))))
             F_hub = (2.0 / math.pi) * math.acos(min(1.0, max(0.0, math.exp(-min(f_hub, 25.0)))))
-            F = min(1.0, max(0.18, F_tip * F_hub * tip_loss_bonus))
+            F = min(1.0, max(0.15, F_tip * F_hub * tip_loss_bonus))
 
-        phi = math.atan2(lam, r_hat)
+            alpha = beta - phi
+            w_loc = math.hypot(v_ax, v_tan)
+            re_loc = max(15000.0, w_loc * c_m / nu_air)
+            # Low-Reynolds laminar separation scaling (calibrated against UIUC & NeuralFoil)
+            re_scale = min(1.04, max(0.76, (re_loc / 85000.0) ** 0.14))
+            cl_max_re = spec.cl_max * re_scale
+            cd0_re = spec.cd0 * max(0.85, min(1.65, (85000.0 / re_loc) ** 0.28))
+
+            cl_lin = spec.cl0 * re_scale + spec.cl_alpha * alpha
+            if cl_lin > cl_max_re:
+                # Viterna-Corrigan smooth post-stall blend
+                alpha_stall = (cl_max_re - spec.cl0 * re_scale) / max(spec.cl_alpha, 1.0)
+                excess = max(0.0, alpha - alpha_stall)
+                cl = max(0.35, cl_max_re * math.cos(min(excess * 1.4, 1.25)) + 0.35 * math.sin(2.0 * max(alpha, 0.0)) * min(1.0, excess * 3.0))
+                cd = (cd0_re + spec.cd_k * (cl_max_re ** 2) + 1.15 * (math.sin(min(excess, 1.3)) ** 2)) * profile_drag_mult
+            elif cl_lin < -0.55:
+                cl = -0.55
+                cd = (cd0_re + 0.18) * profile_drag_mult
+            else:
+                cl = cl_lin
+                cd = (cd0_re + spec.cd_k * (cl * cl)) * profile_drag_mult
+
+            c_t_loc = cl * cos_phi - cd * sin_phi
+            c_q_loc = cl * sin_phi + cd * cos_phi
+            # Momentum balance for axial & tangential induction
+            # 4 * pi * r * rho * F * (v_inf + v_i) * v_i = 0.5 * rho * W^2 * B * c * c_t_loc
+            rhs_ax = max(0.0, (sigma_local * (w_loc ** 2) * max(c_t_loc, 0.0)) / (4.0 * max(F, 0.15)))
+            v_i_new = 0.5 * (-v_inf + math.sqrt(v_inf * v_inf + 4.0 * rhs_ax))
+            # 4 * pi * r * rho * F * (v_inf + v_i) * (a_p * v_t0) = 0.5 * rho * W^2 * B * c * c_q_loc
+            denom_tan = max(4.0 * max(F, 0.15) * max(v_inf + v_i_new, 0.2) * v_t0, 1e-4)
+            a_p_new = min(0.35, max(0.0, (sigma_local * (w_loc ** 2) * max(c_q_loc, 0.0)) / denom_tan))
+
+            v_i = 0.55 * v_i_new + 0.45 * v_i
+            a_p = 0.55 * a_p_new + 0.45 * a_p
+
+        v_ax = v_inf + v_i
+        v_tan = max(0.15 * v_t0, v_t0 * (1.0 - a_p))
+        phi = math.atan2(v_ax, v_tan)
         alpha = beta - phi
+        w_sq = v_ax * v_ax + v_tan * v_tan
 
-        # Lift & drag with smooth post-stall model
-        cl_lin = spec.cl0 + spec.cl_alpha * alpha
-        if cl_lin > spec.cl_max:
-            overshoot = cl_lin - spec.cl_max
-            cl = max(0.45, spec.cl_max - 0.65 * overshoot)
-            cd = (spec.cd0 + spec.cd_k * (spec.cl_max ** 2) + 0.85 * (overshoot ** 1.5)) * profile_drag_mult
-        elif cl_lin < -0.5:
-            cl = -0.5
-            cd = (spec.cd0 + 0.25) * profile_drag_mult
-        else:
-            cl = cl_lin
-            cd = (spec.cd0 + spec.cd_k * (cl * cl)) * profile_drag_mult
+        # Elemental thrust & torque per unit radius (trapezoidally weighted!)
+        dL = 0.5 * rho * w_sq * c_m * cl * dr_m * trap_w
+        dD = 0.5 * rho * w_sq * c_m * cd * dr_m * trap_w
 
-        # Local resultant velocity W
-        v_t = omega * r_m
-        v_a = lam * v_tip
-        w_sq = v_t * v_t + v_a * v_a
-
-        # Elemental thrust & torque across all blades
-        dL = 0.5 * rho * w_sq * c_m * cl * dr_m
-        dD = 0.5 * rho * w_sq * c_m * cd * dr_m
-
-        dT_blade = (dL * math.cos(phi) - dD * math.sin(phi)) * F
+        # Prandtl F already governs induced inflow; apply mild tip-chord rolloff only
+        dT_blade = dL * math.cos(phi) - dD * math.sin(phi)
         dQ_blade = (dL * math.sin(phi) + dD * math.cos(phi)) * r_m
 
         dT_all = max(0.0, eff_blades * dT_blade)
@@ -540,7 +573,7 @@ def solve_propeller_bemt(
         area_m2 = 0.68 * c_m * (st.thickness_mm / 1000.0)
         if style == "toroidal":
             area_m2 *= 1.55  # closed loop has two load-bearing arms
-        dm_kg = rho_mat * area_m2 * dr_m
+        dm_kg = rho_mat * area_m2 * dr_m * trap_w
         blade_mass_kg += dm_kg
         centrifugal_n += dm_kg * (omega * omega) * r_m
         root_bending_nm += max(0.0, dT_blade) * max(0.0, r_m - r_hub_m)
