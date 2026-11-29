@@ -20,14 +20,16 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app:/app/backend \
+    MUJOCO_GL=osmesa \
     PORT=7860
 
 WORKDIR /app
 
-# Runtime OpenGL / X11 libraries required by OpenCASCADE (build123d) & Gmsh
+# Runtime OpenGL / OSMesa / X11 libraries required by OpenCASCADE (build123d), Gmsh & MuJoCo 4.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglu1-mesa \
+    libosmesa6 \
     libglib2.0-0 \
     libxrender1 \
     libxft2 \

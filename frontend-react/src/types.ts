@@ -49,6 +49,22 @@ export interface AdversarialLabResponse {
   };
 }
 
+export interface MissionDesignerResponse {
+  design_hash: string;
+  selected_family: string;
+  selected_preset: string;
+  material_id: string;
+  name: string;
+  rationale: string;
+  parsed_requirements: Record<string, any>;
+  iteration_log: string[];
+  dfm_status: string;
+  glb_url: string;
+  downloads: Record<string, string>;
+  metrics: Record<string, any>;
+  notes: string[];
+}
+
 export type OrganicDomainId =
   | "link"
   | "mount"

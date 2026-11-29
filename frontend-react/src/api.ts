@@ -204,4 +204,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  solveMissionDesigner: (body: { prompt: string; printer_id?: string }) =>
+    reqJson<import("./types").MissionDesignerResponse>("/api/projects/mission-designer/solve", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };

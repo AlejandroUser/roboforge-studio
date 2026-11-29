@@ -422,6 +422,28 @@ def run_adversarial_lab(req: AdversarialLabRequest) -> dict[str, Any]:
     }
 
 
+class MissionDesignerRequest(BaseModel):
+    prompt: str
+    printer_id: str = "bambu_x1c"
+
+
+@router.post("/mission-designer/solve")
+def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
+    """RoboForge v18.0 — 100% Offline Prompt-to-Robot Autonomous Mission Designer."""
+    from ..physics.mission_designer import solve_mission_prompt
+    from ..storage import EXPORTS_DIR
+
+    materials = load_materials()
+    printers = load_printers()
+    return solve_mission_prompt(
+        prompt=req.prompt,
+        materials=materials,
+        printers=printers,
+        export_root=EXPORTS_DIR,
+        printer_id=req.printer_id,
+    )
+
+
 @router.post("/{family}/generate", response_model=ProjectGenerateResponse)
 def generate_project_for_family(
     family: str,

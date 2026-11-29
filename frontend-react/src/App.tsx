@@ -5,6 +5,7 @@ import { AssemblyTree } from "./components/AssemblyTree";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette";
 import { ProjectsInspector, ProjectsSidebar } from "./components/families/ProjectsWorkspace";
 import { AdversarialLabInspector, AdversarialLabSidebar } from "./components/AdversarialLabWorkspace";
+import { MissionDesignerModal } from "./components/MissionDesignerModal";
 import { OrganicStudioInspector, OrganicStudioSidebar } from "./components/OrganicStudioWorkspace";
 import { MechatronicsPanel } from "./components/MechatronicsPanel";
 import { ModularArmPanel } from "./components/ModularArmPanel";
@@ -360,6 +361,8 @@ export default function App() {
   // v14.0 Dedicated Organic Sculpting Studio state (6 domains)
   const [organicRes, setOrganicRes] = useState<OrganicStudioResponse | null>(null);
   const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
+  const [showMissionModal, setShowMissionModal] = useState(false);
+  const [missionGlbUrl, setMissionGlbUrl] = useState<string | null>(null);
   const [organicMaterialId, setOrganicMaterialId] = useState<string>("pa12_cf");
   const [organicPrinterId, setOrganicPrinterId] = useState<string>("bambu_x1c");
 
@@ -1369,7 +1372,7 @@ export default function App() {
     state.family === "organic"
       ? organicRes?.glb_url || null
       : state.family === "adversarial"
-        ? advLabRes?.glb_url || null
+        ? advLabRes?.glb_url || missionGlbUrl || null
       : state.family === "projects"
       ? projectRes?.files?.glb || null
       : state.family === "arm"
@@ -1580,7 +1583,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v17.0 · R3F</span>
+            <span className="brand-badge">PRO v18.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1612,6 +1615,15 @@ export default function App() {
         </div>
 
         <div className="header-right">
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ padding: "5px 10px", fontSize: 11.5 }}
+            onClick={() => setShowMissionModal(true)}
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v18.0)"
+          >
+            🧠 Prompt-to-Robot
+          </button>
           <button
             type="button"
             className="btn-cmdk"
@@ -3160,6 +3172,18 @@ export default function App() {
         open={showCmdPalette}
         items={commandItems}
         onClose={() => setShowCmdPalette(false)}
+      />
+
+      <MissionDesignerModal
+        open={showMissionModal}
+        onClose={() => setShowMissionModal(false)}
+        onSolved={(res) => {
+          setMissionGlbUrl(res.glb_url);
+          setAdvLabRes(null);
+          pushState((s) => ({ ...s, family: "adversarial" }));
+          setExplodeFactor(0);
+        }}
+        onStatus={(msg) => showToast(msg)}
       />
 
       {toast && <div className={`toast ${toast.err ? "err" : ""}`}>{toast.msg}</div>}
