@@ -72,11 +72,19 @@ def generate_organic_studio_endpoint(req: OrganicStudioRequest) -> dict[str, Any
     printer = printers.get(req.printer_id) or printers.get("bambu_x1c") or next(iter(printers.values()))
 
     key_blob = json.dumps(req.model_dump(), sort_keys=True)
-    design_hash = hashlib.sha256(("org14:" + key_blob).encode("utf-8")).hexdigest()[:16]
+    design_hash = hashlib.sha256(("org19:" + key_blob).encode("utf-8")).hexdigest()[:16]
     output_dir = get_export_dir(design_hash)
+    cache_file = output_dir / "organic_cache.json"
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            cached["cache_hit"] = True
+            return cached
+        except Exception:
+            pass
 
     try:
-        return generate_organic_studio_model(
+        res = generate_organic_studio_model(
             domain=req.domain,
             params=req.params,
             material=material,
@@ -84,6 +92,12 @@ def generate_organic_studio_endpoint(req: OrganicStudioRequest) -> dict[str, Any
             out_dir=output_dir,
             design_hash=design_hash,
         )
+        res["cache_hit"] = False
+        try:
+            cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

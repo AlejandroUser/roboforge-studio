@@ -322,3 +322,11 @@ def audit_assembly_dfm(
         else f"Auditoría Goldfish DFM ({overall.upper()}): {passed_count}/{len(checks)} controles aprobados."
     )
     return DFMAuditReport(status=overall, summary=summary, checks=checks)
+
+
+def compute_design_quality_score(report: DFMAuditReport) -> float:
+    """RoboForge v19.0 — Transparent 0-100 CAD & Manufacturing Design Quality Score."""
+    if not report.checks:
+        return 0.0
+    pts = sum(100.0 if c.status == "pass" else (65.0 if c.status == "warn" else 0.0) for c in report.checks)
+    return round(pts / len(report.checks), 1)

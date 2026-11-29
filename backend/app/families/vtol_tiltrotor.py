@@ -18,11 +18,16 @@ from build123d import (
     Box,
     Compound,
     Cylinder,
+    Face,
     Location,
     Rotation,
+    Vector,
+    Wire,
+    loft,
 )
 
 from ..cad.propeller_gen import generate_propeller_part
+from ..physics.propeller_bemt import sample_airfoil_coords
 from ..physics.propeller_optimizer import evolve_propeller_pareto
 from ..schemas import MasterBomItem, ProjectGenerateRequest, ProjectGenerateResponse
 from .base import ProjectFamilyPlugin, package_project_exports, write_simple_dxf_outline
@@ -99,19 +104,65 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         density = float(material.get("density_g_cm3", 1.18))
         yield_z = float(material.get("yield_z_mpa", material.get("yield_mpa", 45.0)))
 
-        # 1. 2-Piece Printable Fuselage (front & rear <= 200 mm each -> fits 256mm Bambu X1C bed!)
+        # 1. v19.0 Aerodynamic 2-Piece Lofted Ogive Fuselage (fits 256mm Bambu X1C bed!)
         fuse_w, fuse_h = 74.0, 62.0
         half_len = min(195.0, fuse_l * 0.42)
-        fuselage_front = (
-            Location((half_len * 0.5 + 1.0, 0.0, 0.0)) * Box(half_len, fuse_w, fuse_h)
-            + Location((half_len + 12.0, 0.0, 0.0)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=fuse_w * 0.42, height=28.0)
-        )
-        fuselage_rear = Location((-half_len * 0.5 - 1.0, 0.0, 0.0)) * Box(half_len, fuse_w, fuse_h)
 
-        # Main wing (segmented assembly visual, clean clearance above fuselage)
+        def _ellipse_face_yz(x_pos: float, rx_y: float, rz: float, n_pts: int = 24) -> Face:
+            pts = [
+                Vector(x_pos, rx_y * math.cos(2 * math.pi * k / n_pts), rz * math.sin(2 * math.pi * k / n_pts))
+                for k in range(n_pts)
+            ]
+            return Face(Wire.make_polygon(pts, close=True))
+
+        # Streamlined ogive nose (x = 1 .. half_len + 28 mm, total length <= 223 mm)
+        front_sections = [
+            _ellipse_face_yz(1.0, fuse_w * 0.50, fuse_h * 0.50),
+            _ellipse_face_yz(half_len * 0.55, fuse_w * 0.48, fuse_h * 0.48),
+            _ellipse_face_yz(half_len * 0.90, fuse_w * 0.34, fuse_h * 0.34),
+            _ellipse_face_yz(half_len + 22.0, fuse_w * 0.12, fuse_h * 0.12),
+        ]
+        fuselage_front = loft(front_sections, ruled=True)
+
+        # Streamlined tapered rear fuselage (x = -1 .. -half_len mm)
+        rear_sections = [
+            _ellipse_face_yz(-1.0, fuse_w * 0.50, fuse_h * 0.50),
+            _ellipse_face_yz(-half_len * 0.55, fuse_w * 0.44, fuse_h * 0.42),
+            _ellipse_face_yz(-half_len, fuse_w * 0.24, fuse_h * 0.22),
+        ]
+        fuselage_rear = loft(rear_sections, ruled=True)
+
+        # v19.0 Real Lofted NACA 4412 Tapered Main Wing (taper=0.65) + Aerodynamic Winglets!
         wing_t = max(14.0, chord_mm * 0.12)
-        wing_z = fuse_h * 0.5 + wing_t * 0.5 + 1.5
-        main_wing = Location((15.0, 0.0, wing_z)) * Box(chord_mm, wingspan_mm, wing_t)
+        wing_z = fuse_h * 0.5 + wing_t * 0.5 + 4.0
+        af_pts = sample_airfoil_coords("naca4412")
+
+        def _wing_section(y_pos: float, c_mm: float, x_shift: float, z_shift: float) -> Face:
+            pts = [Vector(x_shift - u * c_mm, y_pos, z_shift + v * c_mm) for u, v in af_pts]
+            return Face(Wire.make_polygon(pts, close=True))
+
+        half_span = wingspan_mm * 0.5
+        c_tip = chord_mm * 0.65
+        sweep_tip = chord_mm * 0.18
+        wing_left = loft(
+            [
+                _wing_section(0.0, chord_mm, 20.0, wing_z),
+                _wing_section(-half_span * 0.55, chord_mm * 0.85, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
+                _wing_section(-half_span, c_tip, 20.0 - sweep_tip, wing_z + 10.0),
+                _wing_section(-half_span - 16.0, c_tip * 0.62, 20.0 - sweep_tip - 14.0, wing_z + 52.0),
+            ],
+            ruled=True,
+        )
+        wing_right = loft(
+            [
+                _wing_section(0.0, chord_mm, 20.0, wing_z),
+                _wing_section(+half_span * 0.55, chord_mm * 0.85, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
+                _wing_section(+half_span, c_tip, 20.0 - sweep_tip, wing_z + 10.0),
+                _wing_section(+half_span + 16.0, c_tip * 0.62, 20.0 - sweep_tip - 14.0, wing_z + 52.0),
+            ],
+            ruled=True,
+        )
+        main_wing = Compound(children=[wing_left, wing_right])
 
         # Twin carbon booms + V-tail (positioned cleanly clear of fuselage & wing)
         nacelle_y = wingspan_mm * 0.26
@@ -303,9 +354,12 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
             ("tilt_motors", motors, [196, 206, 218, 255], 0.88, 0.22),
             ("vtol_propellers", propellers, [14, 165, 233, 255], 0.28, 0.36),
         ]
+        # Orient printable ogive nose & rear tail upright (+Z) so they print nose-up with 0% overhangs!
+        fuselage_front_print = Rotation(0.0, -90.0, 0.0) * fuselage_front
+        fuselage_rear_print = Rotation(0.0, 90.0, 0.0) * fuselage_rear
         printable_parts = {
-            "fuselage_front": fuselage_front,
-            "fuselage_rear": fuselage_rear,
+            "fuselage_front": fuselage_front_print,
+            "fuselage_rear": fuselage_rear_print,
             "tpu_skid_left": tpu_skid_left,
             "tpu_skid_right": tpu_skid_right,
             "propeller_ccw": prop_ccw,

@@ -301,6 +301,8 @@ def generate_print_readiness_pack(
     printer_profile: dict[str, Any],
     output_dir: Path,
     design_hash: str = "",
+    part_quantities: dict[str, int] | None = None,
+    is_arm_project: bool = True,
 ) -> tuple[Any, dict[str, Path]]:
     """Auto-orient printable parts flat on Z=0, pack them into 2D build plates (.3MF) with 8 mm gap,
     generate calibration_fit_test.stl and PRINT_GUIDE.md, and return (PrintReadinessSummary, files_map).
@@ -420,7 +422,12 @@ def generate_print_readiness_pack(
                     f"Pieza '{part_name}' ({sx:.0f}×{sy:.0f}×{sz:.0f} mm) excede la cama de {printer_name} "
                     f"({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm): activa Auto-Split Cola de Milano o usa impresora mayor."
                 )
-            oriented_items.append((part_name, mesh, size, vol_cm3))
+            qty = max(1, min(12, int((part_quantities or {}).get(part_name, 1))))
+            if qty == 1:
+                oriented_items.append((part_name, mesh, size, vol_cm3))
+            else:
+                for copy_i in range(qty):
+                    oriented_items.append((f"{part_name}_{copy_i + 1}", mesh.copy(), size, vol_cm3))
         except Exception as exc:
             fits_bed = False
             warnings.append(
@@ -607,7 +614,7 @@ def generate_print_readiness_pack(
 - [ ] Limpiar rebabas/brim de los alojamientos de rodamientos y juntas.
 - [ ] Instalar insertos térmicos de latón (si aplica) con soldador a `220–240 °C`.
 - [ ] Verificar el giro suave de cada junta antes de apretar los tornillos ISO 4762.
-- [ ] Consultar `arm_circuit_schematic.svg` y `arm_master_bom.csv` para el cableado final.
+- [ ] Consultar `{"arm_circuit_schematic.svg` y `arm_master_bom.csv" if is_arm_project else "project_bom.csv` y el paquete `.3MF` multi-instancia"}` para el ensamblaje final.
 """
     if split_parts_count > 0:
         dovetail_md = (

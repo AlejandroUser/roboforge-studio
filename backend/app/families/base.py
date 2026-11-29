@@ -13,7 +13,7 @@ from typing import Any
 import trimesh
 from build123d import Compound, Part, export_step, export_stl
 
-from ..cad.dfm_auditor import audit_assembly_dfm
+from ..cad.dfm_auditor import audit_assembly_dfm, compute_design_quality_score
 from ..cad.exporter import infer_node_semantics, part_to_studio_trimesh
 from ..cad.print_prep import generate_print_readiness_pack
 from ..schemas import (
@@ -186,6 +186,7 @@ def package_project_exports(
         printer_id = req.printer_id
         mechatronics = None
 
+    bom_qty_map = {b.part_name: max(1, int(b.qty)) for b in bom if b.category == "printed_cnc"}
     _, print_files = generate_print_readiness_pack(
         printable_parts=printable_parts,
         req=_ShimReq(),
@@ -193,9 +194,11 @@ def package_project_exports(
         printer_profile=printer_profile,
         output_dir=output_dir,
         design_hash=design_hash,
+        part_quantities=bom_qty_map,
+        is_arm_project=False,
     )
 
-    # 3. Goldfish Pre-Print DFM Audit
+    # 3. Goldfish Pre-Print DFM Audit + v19.0 Design Quality Score (0-100)
     printed_bom_names = [b.part_name for b in bom if b.category == "printed_cnc"]
     dfm_audit = audit_assembly_dfm(
         printable_parts=printable_parts,
@@ -203,6 +206,7 @@ def package_project_exports(
         printer_profile=printer_profile,
         bom_part_names=printed_bom_names,
     )
+    metrics = {**metrics, "design_quality_score": compute_design_quality_score(dfm_audit)}
 
     # 4. BOM CSV + Master Project ZIP
     bom_csv_path = _write_project_bom_csv(bom, output_dir / "project_bom.csv")

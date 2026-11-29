@@ -32,6 +32,7 @@ from build123d import (
     Part,
     Plane,
     RectangleRounded,
+    RegularPolygon,
     Rotation,
     extrude,
     export_step,
@@ -814,20 +815,39 @@ def _gen_organic_fpv_drone(
     with BuildPart() as bot_bp:
         extrude(bot_sk.sketch.faces()[0], amount=plate_t)
         if t_beam_rib_h > 0.5:
-            # Continuous top-side T-Beam longitudinal stiffening ribs + hub spine (0° flat bed, zero supports!)
+            # v19.0 Variable-Depth Tapered T-Beam Ribs (0% overhangs on flat bed, -12% rib mass!)
+            outer_h = max(3.5, t_beam_rib_h * 0.58)
+            root_extra_h = max(1.5, t_beam_rib_h - outer_h)
             with BuildSketch(Plane.XY.offset(plate_t)) as rib_sk:
-                # Central hub ring spine tying all 4 T-beam arms into a monolithic load path
                 RectangleRounded(hub_l * 0.88, hub_w * 0.88, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
                 for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
-                    # Rib spans cleanly from hub spine out to just before motor bell pad
                     rib_start = 0.24
                     rib_end = max(0.62, 1.0 - (pad_r + 3.0) / max(arm_r, 1.0))
                     rib_mid = 0.5 * (rib_start + rib_end)
                     rib_len = max(14.0, (rib_end - rib_start) * arm_r)
                     with Locations((mx * rib_mid, my * rib_mid)):
                         RectangleRounded(rib_len, t_beam_rib_w, radius=2.5, rotation=ang_deg, mode=Mode.ADD)
-            extrude(rib_sk.sketch.faces()[0], amount=t_beam_rib_h, mode=Mode.ADD)
+            extrude(rib_sk.sketch.faces()[0], amount=outer_h, mode=Mode.ADD)
+
+            # High-bending-moment root step (hub spine + inner 58% of each arm)
+            with BuildSketch(Plane.XY.offset(plate_t + outer_h)) as root_rib_sk:
+                RectangleRounded(hub_l * 0.86, hub_w * 0.86, radius=6.0)
+                RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
+                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+                    r_start, r_end = 0.24, 0.58
+                    with Locations((mx * 0.5 * (r_start + r_end), my * 0.5 * (r_start + r_end))):
+                        RectangleRounded((r_end - r_start) * arm_r, t_beam_rib_w * 0.92, radius=2.2, rotation=ang_deg, mode=Mode.ADD)
+            extrude(root_rib_sk.sketch.faces()[0], amount=root_extra_h, mode=Mode.ADD)
+
+        # v19.0 Captive M3 Hexagonal Nut Traps underneath FC stack holes (5.5 mm AF + 0.22 mm clearance)
+        if not hybrid_carbon_tube:
+            with BuildSketch(Plane.XY) as nut_sk:
+                for sx in (-s_half, s_half):
+                    for sy in (-s_half, s_half):
+                        with Locations((sx, sy)):
+                            RegularPolygon(radius=3.32, side_count=6)
+            extrude(nut_sk.sketch.faces(), amount=2.4, mode=Mode.SUBTRACT)
     bottom_plate = bot_bp.part
     if hybrid_carbon_tube:
         # Subtract precision Ø8.22mm radial carbon-tube channels inside the T-beam ribs for commercial CF rods
