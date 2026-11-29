@@ -161,6 +161,13 @@ const METRIC_LABELS: Record<string, { label: string; unit?: string }> = {
   roll_com_offset_mm: { label: "CoM Roll", unit: "mm" },
   recommended_counterweight_g: { label: "Contrapeso", unit: "g" },
   idle_torque_reduction_pct: { label: "Ahorro Par", unit: "%" },
+  design_quality_score: { label: "Calidad DFM", unit: "/100" },
+  cruise_range_km: { label: "Alcance Crucero", unit: "km" },
+  cruise_endurance_min: { label: "Autonomía", unit: "min" },
+  range_gain_vs_hover_x: { label: "Ganancia vs Hover", unit: "×" },
+  hover_twr_at_alt: { label: "TWR Hover", unit: "×" },
+  cruise_speed_kmh: { label: "Vel. Crucero", unit: "km/h" },
+  cruise_power_w: { label: "Potencia Crucero", unit: "W" },
 };
 
 export interface ProjectsSidebarProps {
@@ -425,7 +432,7 @@ export const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
     <>
       <div className="section-card">
         <div className="section-title">
-          <span>Proyectos 3D &amp; Generativo (v13.0)</span>
+          <span>Proyectos 3D &amp; Generativo (v19.0)</span>
         </div>
 
         {/* Family selector + Generative SIMP 3D button */}
@@ -1215,7 +1222,14 @@ export const ProjectsInspector: React.FC<ProjectsInspectorProps> = ({ result }) 
       <div className="fea-card">
         <div className="pareto-head">
           <strong>{result.name}</strong>
-          <span className="badge good">${result.total_bom_cost_usd.toFixed(2)} USD</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            {typeof result.metrics?.design_quality_score === "number" && (
+              <span className="badge good">
+                ★ Calidad {result.metrics.design_quality_score.toFixed(0)}/100
+              </span>
+            )}
+            <span className="badge good">${result.total_bom_cost_usd.toFixed(2)} USD</span>
+          </div>
         </div>
 
         <div className="metrics-grid">

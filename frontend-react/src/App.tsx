@@ -2764,20 +2764,44 @@ export default function App() {
 
           <div className="vp-hud">
             <strong>
-              {state.family === "arm"
-                ? `${armRes?.preset_name || "Brazo Completo"} (${state.arm.dof}-DOF)`
-                : viewingGyroid && gyroidRes
-                  ? "Celosía Implícita SDF Gyroid (TPMS)"
-                  : activeVariant?.name || "RoboForge Studio Pro"}
+              {state.family === "projects" && projectRes
+                ? projectRes.name
+                : state.family === "organic" && organicRes
+                  ? organicRes.name
+                  : state.family === "adversarial" && advLabRes
+                    ? advLabRes.name
+                    : state.family === "arm"
+                      ? `${armRes?.preset_name || "Brazo Completo"} (${state.arm.dof}-DOF)`
+                      : viewingGyroid && gyroidRes
+                        ? "Celosía Implícita SDF Gyroid (TPMS)"
+                        : activeVariant?.name || "RoboForge Studio Pro"}
             </strong>
             <small>
-              {state.family === "arm"
-                ? `TCP (FK): X ${liveTcp.x.toFixed(1)} · Y ${liveTcp.y.toFixed(1)} · Z ${liveTcp.z.toFixed(1)} mm`
-                : viewingGyroid && gyroidRes
-                  ? `${gyroidRes.mass_g} g · ${gyroidRes.voxel_grid.join("×")} vóxeles · ${gyroidRes.triangle_count.toLocaleString("es")} tris`
-                  : activeVariant
-                    ? `${activeVariant.metrics.mass_g.toFixed(1)} g · FS ${activeVariant.metrics.safety_factor.toFixed(2)}× · Deflex. ${activeVariant.metrics.tip_deflection_mm.toFixed(2)} mm`
-                    : "Listo"}
+              {state.family === "projects" && projectRes
+                ? `DFM ${projectRes.dfm_audit?.status?.toUpperCase() || "OK"}${
+                    typeof projectRes.metrics?.design_quality_score === "number"
+                      ? ` · Calidad ${projectRes.metrics.design_quality_score.toFixed(0)}/100`
+                      : ""
+                  } · BOM $${projectRes.total_bom_cost_usd.toFixed(0)} USD`
+                : state.family === "organic" && organicRes
+                  ? `DFM ${organicRes.dfm_audit?.status?.toUpperCase() || "OK"}${
+                      typeof organicRes.metrics?.mass_g === "number"
+                        ? ` · ${organicRes.metrics.mass_g.toFixed(1)} g`
+                        : ""
+                    }${
+                      typeof organicRes.metrics?.safety_factor === "number"
+                        ? ` · FS ${organicRes.metrics.safety_factor.toFixed(2)}×`
+                        : ""
+                    }`
+                  : state.family === "adversarial" && advLabRes
+                    ? `Estándar ${advLabRes.standard.total_score_100.toFixed(1)}/100 · Extremo ${advLabRes.extreme.tests_passed}/5 (${advLabRes.extreme.extreme_score_100.toFixed(1)})`
+                    : state.family === "arm"
+                      ? `TCP (FK): X ${liveTcp.x.toFixed(1)} · Y ${liveTcp.y.toFixed(1)} · Z ${liveTcp.z.toFixed(1)} mm`
+                      : viewingGyroid && gyroidRes
+                        ? `${gyroidRes.mass_g} g · ${gyroidRes.voxel_grid.join("×")} vóxeles · ${gyroidRes.triangle_count.toLocaleString("es")} tris`
+                        : activeVariant
+                          ? `${activeVariant.metrics.mass_g.toFixed(1)} g · FS ${activeVariant.metrics.safety_factor.toFixed(2)}× · Deflex. ${activeVariant.metrics.tip_deflection_mm.toFixed(2)} mm`
+                          : "Listo"}
             </small>
           </div>
 
