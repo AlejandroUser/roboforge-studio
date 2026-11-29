@@ -7,8 +7,11 @@ from typing import Any
 from .base import ProjectFamilyPlugin, compute_project_hash
 from .camera_gimbal import CameraGimbalPlugin
 from .fpv_drone import FpvDronePlugin
+from .hexacopter_x8 import HexacopterX8Plugin
 from .propeller import PropellerPlugin
+from .quadruped_qdd import QuadrupedQDDPlugin
 from .rover_4wd import Rover4WDPlugin
+from .underwater_rov import UnderwaterROVPlugin
 from .vtol_tiltrotor import VtolTiltRotorPlugin
 
 FAMILY_REGISTRY: dict[str, ProjectFamilyPlugin] = {
@@ -17,6 +20,9 @@ FAMILY_REGISTRY: dict[str, ProjectFamilyPlugin] = {
     "rover_4wd": Rover4WDPlugin(),
     "camera_gimbal": CameraGimbalPlugin(),
     "vtol_tiltrotor": VtolTiltRotorPlugin(),
+    "hexacopter_x8": HexacopterX8Plugin(),
+    "quadruped_qdd": QuadrupedQDDPlugin(),
+    "underwater_rov": UnderwaterROVPlugin(),
 }
 
 

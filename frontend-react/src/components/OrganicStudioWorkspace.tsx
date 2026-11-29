@@ -110,6 +110,7 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
   const [plateT, setPlateT] = useState(5.0);
   const [propStyle, setPropStyle] = useState<"conventional" | "toroidal">("conventional");
   const [tBeamRibMm, setTBeamRibMm] = useState(9.5);
+  const [hybridCarbonTube, setHybridCarbonTube] = useState(false);
 
   const runSculpt = async (overridePriority?: string) => {
     setBusy(true);
@@ -165,6 +166,7 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
           rpm,
           priority: overridePriority ?? priority,
           prop_style: propStyle,
+          hybrid_carbon_tube: hybridCarbonTube,
         };
       }
 
@@ -188,7 +190,7 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
       <div className="section-card">
         <div className="section-title">
           <span>🧬 Estudio de Esculpido Orgánico</span>
-          <span className="badge-tag">v14.0</span>
+          <span className="badge-tag">v16.5</span>
         </div>
         <div
           style={{
@@ -399,6 +401,10 @@ export const OrganicStudioSidebar: React.FC<OrganicSidebarProps> = ({
                     <input type="range" min={0} max={12} step={0.5} value={tBeamRibMm} onChange={(e) => setTBeamRibMm(Number(e.target.value))} />
                   </div>
                 </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, marginBottom: 8 }}>
+                  <input type="checkbox" checked={hybridCarbonTube} onChange={(e) => setHybridCarbonTube(e.target.checked)} />
+                  Chasis Híbrido Tubo Carbono Ø8 mm + Insertos M3
+                </label>
                 <div style={{ marginBottom: 8 }}>
                   <div style={{ fontSize: 10, color: "var(--muted)", marginBottom: 4, textTransform: "uppercase" }}>
                     🏆 Presets Campeones Multi-Agente (v15.5)
@@ -474,7 +480,7 @@ export const OrganicStudioInspector: React.FC<OrganicInspectorProps> = ({ result
   if (!result) {
     return (
       <div className="section-card">
-        <div className="section-title"><span>🧬 Esculpido Orgánico v14.0</span></div>
+        <div className="section-title"><span>🧬 Esculpido Orgánico v16.5</span></div>
         <p style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
           Elige cualquiera de los <strong>6 dominios</strong> a la izquierda (Eslabón, Montura, Transmisión,
           Brazo Completo, Hélice o Dron Completo), ajusta tus requisitos físicos y pulsa{" "}

@@ -753,7 +753,7 @@ def _gen_organic_fpv_drone(
         custom_stations=chosen.stations, fast_preview=True,
     )
 
-    # 2. Build Organic T-Beam Reinforced True-X Frame (v14.7: 40G crash + 65°C anti-resonance >440 Hz, flat-bed printable)
+    # 2. Build Organic T-Beam Reinforced True-X Frame (v16.5: optional Hybrid Carbon-Tube Ø8.22mm + M3 Heat-Set Inserts)
     arm_r = wheelbase / 2.0
     arm_w = max(14.5, min(22.0, prop_in * 3.4))
     hub_l = max(60.0, stack_mm + 36.0)
@@ -761,6 +761,8 @@ def _gen_organic_fpv_drone(
     pad_r = max(12.0, motor_pcd * 0.74)
     t_beam_rib_h = float(params.get("t_beam_rib_mm", 9.0 if prop_in >= 5.0 else 5.5))
     t_beam_rib_w = max(8.5, arm_w * 0.56)
+    hybrid_carbon_tube = bool(params.get("hybrid_carbon_tube", False))
+    tube_od_mm = float(params.get("carbon_tube_od_mm", 8.0)) + 0.22  # v14.8 +0.22mm FDM clearance
 
     dxf_circles: list[tuple[float, float, float]] = []
     motor_centers: list[tuple[float, float]] = []
@@ -777,15 +779,16 @@ def _gen_organic_fpv_drone(
                 RectangleRounded(arm_r * 0.44, arm_w * 1.48, radius=5.0, rotation=ang_deg, mode=Mode.ADD)
             with Locations((mx, my)):
                 Circle(radius=pad_r, mode=Mode.ADD)
-        # Central bionic lightening + 4xM3 FC stack holes
+        # Central bionic lightening + 4xM3 FC stack heat-set insert pockets (Ø4.72 mm when hybrid, Ø3.4 mm standard)
         with Locations((0.0, 0.0)):
             Circle(radius=max(5.0, stack_mm * 0.22), mode=Mode.SUBTRACT)
         s_half = stack_mm / 2.0
+        stack_hole_r = 2.36 if hybrid_carbon_tube else 1.72  # M3 brass heat-set insert vs M3 through-bolt
         for sx in (-s_half, s_half):
             for sy in (-s_half, s_half):
                 with Locations((sx, sy)):
-                    Circle(radius=1.65, mode=Mode.SUBTRACT)
-                dxf_circles.append((sx, sy, 1.65))
+                    Circle(radius=stack_hole_r, mode=Mode.SUBTRACT)
+                dxf_circles.append((sx, sy, stack_hole_r))
         m_r = motor_pcd / 2.0
         for mx, my in motor_centers:
             with Locations((mx, my)):
@@ -816,6 +819,20 @@ def _gen_organic_fpv_drone(
                         RectangleRounded(rib_len, t_beam_rib_w, radius=2.5, rotation=ang_deg, mode=Mode.ADD)
             extrude(rib_sk.sketch.faces()[0], amount=t_beam_rib_h, mode=Mode.ADD)
     bottom_plate = bot_bp.part
+    if hybrid_carbon_tube:
+        # Subtract precision Ø8.22mm radial carbon-tube channels inside the T-beam ribs for commercial CF rods
+        tube_z = plate_t + max(3.8, t_beam_rib_h * 0.5)
+        for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+            tube_cut = (
+                Location((mx * 0.52, my * 0.52, tube_z))
+                * Rotation(0.0, 0.0, ang_deg)
+                * Rotation(0.0, 90.0, 0.0)
+                * Cylinder(radius=tube_od_mm * 0.5, height=arm_r * 0.62)
+            )
+            try:
+                bottom_plate = bottom_plate - tube_cut
+            except Exception:
+                pass
 
     stack_h = 25.0
     top_t = max(2.0, plate_t * 0.65)

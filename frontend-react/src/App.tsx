@@ -1575,7 +1575,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v13.0 · R3F</span>
+            <span className="brand-badge">PRO v16.5 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(

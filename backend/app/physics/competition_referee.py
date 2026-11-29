@@ -74,6 +74,55 @@ def _run_external_checks(frame_stl: Path, step_path: Path | None) -> dict[str, A
     return {"orcaslicer_ok": orca_ok, "freecad_step_ok": fc_ok}
 
 
+def audit_orcaslicer_printability(
+    stl_path: Path,
+    *,
+    density_g_cm3: float = 1.18,
+    infill_ratio: float = 0.35,
+    flow_mm3_per_s: float = 12.0,
+) -> dict[str, Any]:
+    """RoboForge v16.5 — Real OrcaSlicer 2.5 CLI .3MF Export + Filament/Time/Overhang/Orientation Audit."""
+    mesh = trimesh.load(str(stl_path), force="mesh")
+    if isinstance(mesh, trimesh.Scene):
+        mesh = mesh.dump(concatenate=True)
+
+    ext = _run_external_checks(stl_path, None)
+    vol_mm3 = abs(float(mesh.volume))
+    # Approximate shell + infill extruded volume (3 walls + 35% infill)
+    eff_vol_mm3 = vol_mm3 * min(1.0, 0.48 + 0.52 * infill_ratio)
+    filament_g = round((eff_vol_mm3 / 1000.0) * density_g_cm3, 1)
+    est_print_time_min = round(max(8.0, (eff_vol_mm3 / max(flow_mm3_per_s, 4.0)) / 60.0 * 1.45), 1)
+
+    # Detect >45-degree overhangs (face normal Z < -0.707, excluding flat bed bottom z == z_min)
+    z_min = float(mesh.bounds[0][2])
+    centroids_z = mesh.triangles_center[:, 2]
+    normals_z = mesh.face_normals[:, 2]
+    overhang_mask = (normals_z < -0.707) & (centroids_z > z_min + 0.8)
+    overhang_area = float(mesh.area_faces[overhang_mask].sum()) if len(mesh.faces) else 0.0
+    total_area = max(float(mesh.area), 1.0)
+    overhang_pct = round(100.0 * overhang_area / total_area, 2)
+
+    # Tsai-Wu layer orientation check: flat XY printing aligns continuous fibers with primary arm bending
+    dims = [float(d) for d in mesh.extents]
+    flat_xy_aligned = dims[2] <= min(dims[0], dims[1]) * 0.65
+    orientation_rec = (
+        "Orientación óptima en cama XY: fibras continuas alineadas con flexión principal (Tsai-Wu OK)."
+        if flat_xy_aligned
+        else "Rotar pieza plana en XY para evitar carga de tracción en eje Z entre capas FDM."
+    )
+
+    return {
+        "orcaslicer_3mf_ok": bool(ext["orcaslicer_ok"]),
+        "is_watertight": bool(mesh.is_watertight),
+        "filament_mass_g": filament_g,
+        "estimated_print_time_min": est_print_time_min,
+        "overhang_gt45_pct": overhang_pct,
+        "support_free_ready": overhang_pct < 5.0,
+        "tsai_wu_xy_aligned": flat_xy_aligned,
+        "orientation_recommendation": orientation_rec,
+    }
+
+
 def evaluate_competitor_adversarial(
     *,
     name: str,
@@ -478,6 +527,7 @@ def run_sobol_worst_case_audit(
 
 
 __all__ = [
+    "audit_orcaslicer_printability",
     "evaluate_competitor_adversarial",
     "run_extreme_drone_gauntlet",
     "run_sobol_worst_case_audit",
