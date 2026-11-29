@@ -39,3 +39,9 @@
 - [x] **Cinemática Directa Interactiva (FK)** y **Cargas / Torques en Cascada** (`J1 Hombro`, `J2 Codo`, `J3 Muñeca`) con recomendación de actuadores y deflexión acumulada en el TCP.
 - [x] **Ensamblaje 3D articulado en `build123d`** + exportación directa **`.STEP`**, **`.STL`**, **`.URDF` (ROS 2 / Gazebo)**, **`.XML` (MuJoCo)** y **`BOM .CSV`**.
 - [x] **Copiloto IA en Bucle Cerrado (`POST /api/copilot/optimize`):** interpreta requisitos en español/inglés y converge automáticamente a la geometría más ligera que cumple FS y deflexión objetivo.
+
+## Hito 6 — Esculpido Orgánico, Multifísica v15–v17 & 8 Familias Certificadas (Completado ✅)
+- [x] **Estudio de Esculpido Orgánico (`v14.0–v14.8`):** 6 dominios dedicados (`link`, `mount`, `transmission`, `full_arm`, `propeller`, `fpv_drone`), chasis `T-Beam`, patines flexibles `TPU-95A`, chasis híbrido tubo de carbono `Ø8 mm` + insertos `M3` y holgura radial FDM global `+0.22 mm` (`Pf_jam = 0.11%`).
+- [x] **Motor Multifísico & Red-Teaming (`v15.0–v15.5`):** Tsai-Wu 3D anisotrópico + Palmgren-Miner 100 vuelos, Batería ECM (*voltage sag*) + red térmica estator + VRS/Efecto Suelo, Buscador Sobol 128 esquinas, Circuito Extremo 5 pruebas y Gemelo Digital `MuJoCo 4.0` (`100/100`, `3/3 PASS`).
+- [x] **8 Familias Certificadas (`v16.0–v17.1`):** `vtol_tiltrotor` (`DFM 5/5`, `NSGA-II`, `94.9 km`), `hexacopter_x8` (`Coaxial X8 6.2" 4p`, `98.4/100` estándar, `5/5` Extremo, `+9.4 mm` holgura), `quadruped_qdd` (torso hueco `-80%`, patas I-Beam XY `0%` voladizos, QDD `9:1`, `DFM 5/5`) y `underwater_rov` (casco anillado abierto `1,737 m` colapso, tapa `12 mm`, `6` propulsores `4H+2V`, flotabilidad `+130 g`, `DFM 5/5`).
+- [x] **Panel Interactivo `⚔️ Lab Adversarial` (`v17.0`):** pestaña dedicada en React + R3F conectada a `POST /api/projects/adversarial-lab/run` con verificación en navegador (`0` errores).

@@ -1,15 +1,28 @@
-# RoboForge Studio Pro v13.0
+# RoboForge Studio Pro v17.1
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React 19 + R3F](https://img.shields.io/badge/React_19-R3F_%2F_Three.js-61DAFB?logo=react&logoColor=000)](https://react.dev/)
 [![build123d / OCCT](https://img.shields.io/badge/CAD-build123d_%2F_OpenCASCADE-0EA5E9)](https://github.com/gumyr/build123d)
-[![Docker / HF Spaces](https://img.shields.io/badge/Docker-HF_Spaces_7860-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![MuJoCo 4.0](https://img.shields.io/badge/Twin-MuJoCo_4.0-10B981)](https://mujoco.org/)
+[![8 Families Certified](https://img.shields.io/badge/8_Families-DFM_5%2F5_PASS-8B5CF6)](ROADMAP.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](LICENSE)
-[![Benchmark](https://img.shields.io/badge/21_Robotic_Systems-93.0%25_avg-8B5CF6)](docs/)
 
-**RoboForge Studio Pro v13.0** es una plataforma integral local-first (100% offline) de **diseño generativo por física desde cero (SIMP 3D + Langelaar 45° + SDF y evolución genética `NSGA-II` de hélices), CAD paramétrico B-Rep, simulación FEA 3D ortotrópica, dinámica acoplada RNEA + fricción LuGre, IK híbrido (analítico + LM-DLS 6–7 DOF), renderizado de estudio PBR y manufactura aditiva FDM + Resina MSLA**.
+**RoboForge Studio Pro v17.1** es una plataforma integral local-first (100% offline) de **diseño generativo por física desde cero (`SIMP 3D + Langelaar 45° + TPMS Gyroid/Schwarz-D` y evolución genética `NSGA-II` de hélices), CAD paramétrico B-Rep, Laboratorio Adversarial interactivo (`Circuito Extremo`, `Sobol 128 esquinas`, `Tsai-Wu 3D + Palmgren-Miner`, `Batería ECM + Térmica + VRS`, `MuJoCo 4.0`, `OrcaSlicer 2.5`) y 8 familias multifísicas listas para manufactura aditiva FDM + Resina MSLA**.
 
-Genera geometría manufacturable en **`.STEP`**, **`.STL`**, **`.GLB`** (normales `32°` + UVs físicas mm), **`.DXF`**, **`.URDF` / MuJoCo** y platos listos para laminar en **`.3MF`** con auditoría pre-impresión **Goldfish DFM 5/5**, cableado WireViz auditado y firmware **Arduino / ESP32 Wi-Fi `.INO`**.
+Genera geometría manufacturable en **`.STEP`**, **`.STL`**, **`.GLB`** (normales `32°` + UVs físicas mm), **`.DXF`**, **`.URDF` / MuJoCo** y platos listos para laminar en **`.3MF`** con auditoría pre-impresión **Goldfish DFM 5/5**, holgura radial FDM calibrada (`+0.22 mm`, `Pf_jam = 0.11%`), cableado WireViz auditado y firmware **Arduino / ESP32 Wi-Fi `.INO`**.
+
+---
+
+## Novedades Destacadas (`v14.0 – v17.1`)
+
+- **🧬 Estudio Dedicado de Esculpido Orgánico (`6` dominios + `4` Presets Campeones):**
+  - Genera eslabones (`SIMP 3D`), monturas, transmisiones biónicas, brazos completos, hélices (`NSGA-II`) y drones completos (`T-Beam` reforzado + patines flexibles `TPU-95A` + modo híbrido con tubos de carbono `Ø8 mm` e insertos `M3`).
+  - Presets certificados `8/8 PASS` con holgura geométrica automática entre palas: **`Valkyrie-X5`**, **`Whisper-T5`** (toroidal `65.7 dBA`), **`Condor-LR6.5`** y **`Condor-T6.5`** (toroidal híbrido).
+- **⚔️ Laboratorio Adversarial Interactivo en la UI (`v17.0`):**
+  - Nueva pestaña superior **⚔️ Lab Adversarial** que corre con 1 clic: **Árbitro 100 pts**, **Circuito Extremo 5 pruebas** (`2,500 m`, `55 km/h`, `40G`, `65 °C`, fatiga `10⁶`, RTH `20%`), **Buscador Sobol 128 esquinas**, **Tsai-Wu 3D + Palmgren-Miner**, **Gemelo Digital `MuJoCo 4.0`** (`100/100`, drop `1.5 m = 31.1 G` con TPU-95A) y **OrcaSlicer `2.5` `.3MF`**.
+- **🚀 8 Familias de Proyectos Multifísicos (`DFM 5/5 PASS`):**
+  - `fpv_drone`, `propeller`, `rover_4wd`, `camera_gimbal`, **`vtol_tiltrotor`** (`94.9 km` alcance, fuselaje 2 piezas cama `256 mm` + `NSGA-II`), **`hexacopter_x8`** (`Coaxial X8 6.2" 4p T-Beam`, `98.4/100` estándar, `5/5` Extremo, `+9.4 mm` holgura), **`quadruped_qdd`** (torso hueco nervado `-80%` masa + patas I-Beam XY `0%` voladizos + QDD `9:1` `21.5 N·m`) y **`underwater_rov`** (casco abierto anillado `1,737 m` colapso + tapa `12 mm` + `6` propulsores `4H+2V` + flotabilidad positiva `+130 g`).
+- **Validación Externa 5 Herramientas:** `Arduino CLI 1.6`, `MuJoCo 4.0`, `FreeCAD 1.1`, `OpenSCAD 2021.01` y `OrcaSlicer 2.5`.
 
 ---
 
