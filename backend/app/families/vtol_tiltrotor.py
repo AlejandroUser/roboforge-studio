@@ -132,39 +132,148 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         ]
         fuselage_rear = loft(rear_sections, ruled=True)
 
-        # v19.0 Real Lofted NACA 4412 Tapered Main Wing (taper=0.65) + Aerodynamic Winglets!
+        # v21.0 Real Hollow Lofted NACA 4412 Tapered Main Wing (2.2 mm wall + Ø8.22 mm CF spar channel) + Winglets!
         wing_t = max(14.0, chord_mm * 0.12)
         wing_z = fuse_h * 0.5 + wing_t * 0.5 + 4.0
         af_pts = sample_airfoil_coords("naca4412")
 
-        def _wing_section(y_pos: float, c_mm: float, x_shift: float, z_shift: float) -> Face:
-            pts = [Vector(x_shift - u * c_mm, y_pos, z_shift + v * c_mm) for u, v in af_pts]
+        def _wing_section(
+            y_pos: float,
+            c_mm: float,
+            x_shift: float,
+            z_shift: float,
+            pts_2d: list[tuple[float, float]] = af_pts,
+        ) -> Face:
+            pts = [Vector(x_shift - u * c_mm, y_pos, z_shift + v * c_mm) for u, v in pts_2d]
             return Face(Wire.make_polygon(pts, close=True))
 
+        def _naca4412_cavity_pts(
+            c_mm: float,
+            x0: float,
+            x1: float,
+            wall_mm: float = 2.2,
+            n_pts: int = 10,
+        ) -> list[tuple[float, float]]:
+            m, p, t = 0.04, 0.40, 0.12
+            xs = [x0 + (x1 - x0) * 0.5 * (1.0 - math.cos(math.pi * k / n_pts)) for k in range(n_pts + 1)]
+            upper: list[tuple[float, float]] = []
+            lower: list[tuple[float, float]] = []
+            for x in xs:
+                yt = 5.0 * t * (
+                    0.2969 * math.sqrt(x)
+                    - 0.1260 * x
+                    - 0.3516 * (x ** 2)
+                    + 0.2843 * (x ** 3)
+                    - 0.1015 * (x ** 4)
+                )
+                if x < p:
+                    yc = (m / (p * p)) * (2.0 * p * x - x * x)
+                else:
+                    yc = (m / ((1.0 - p) ** 2)) * ((1.0 - 2.0 * p) + 2.0 * p * x - x * x)
+                half_h = max(0.6, yt * c_mm - wall_mm)
+                upper.append((x - 0.25, yc + half_h / c_mm))
+                lower.append((x - 0.25, yc - half_h / c_mm))
+            return list(reversed(upper)) + lower[1:]
+
         half_span = wingspan_mm * 0.5
+        c_mid = chord_mm * 0.85
         c_tip = chord_mm * 0.65
         sweep_tip = chord_mm * 0.18
-        wing_left = loft(
+        spar_r = 4.11  # Ø8.22 mm clearance channel for Ø8 mm carbon spar tube
+        spar_x = 20.0 - 0.08 * chord_mm
+        spar_z = wing_z + 0.042 * chord_mm
+
+        wing_left_outer = loft(
             [
                 _wing_section(0.0, chord_mm, 20.0, wing_z),
-                _wing_section(-half_span * 0.55, chord_mm * 0.85, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
+                _wing_section(-half_span * 0.55, c_mid, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
                 _wing_section(-half_span, c_tip, 20.0 - sweep_tip, wing_z + 10.0),
                 _wing_section(-half_span - 16.0, c_tip * 0.62, 20.0 - sweep_tip - 14.0, wing_z + 52.0),
             ],
             ruled=True,
         )
-        wing_right = loft(
+        wing_right_outer = loft(
             [
                 _wing_section(0.0, chord_mm, 20.0, wing_z),
-                _wing_section(+half_span * 0.55, chord_mm * 0.85, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
+                _wing_section(+half_span * 0.55, c_mid, 20.0 - sweep_tip * 0.45, wing_z + 4.0),
                 _wing_section(+half_span, c_tip, 20.0 - sweep_tip, wing_z + 10.0),
                 _wing_section(+half_span + 16.0, c_tip * 0.62, 20.0 - sweep_tip - 14.0, wing_z + 52.0),
             ],
             ruled=True,
         )
+
+        # Subtract internal front D-box & aft cavities (~2.2 mm wall) + Ø8.22 mm carbon spar channel along Y
+        cav_y0 = 3.0
+        cav_y1 = half_span * 0.55
+        cav_y2 = half_span * 0.90
+        c_cav2 = c_mid + (c_tip - c_mid) * ((0.90 - 0.55) / 0.45)
+        x_cav2 = (20.0 - sweep_tip * 0.45) + (-sweep_tip * 0.55) * ((0.90 - 0.55) / 0.45)
+        z_cav2 = (wing_z + 4.0) + 6.0 * ((0.90 - 0.55) / 0.45)
+
+        def _hollow_wing_half(outer_solid, sign: float):
+            cav_f = loft(
+                [
+                    _wing_section(sign * cav_y0, chord_mm, 20.0, wing_z, _naca4412_cavity_pts(chord_mm, 0.08, 0.23, 2.2)),
+                    _wing_section(sign * cav_y1, c_mid, 20.0 - sweep_tip * 0.45, wing_z + 4.0, _naca4412_cavity_pts(c_mid, 0.08, 0.23, 2.2)),
+                    _wing_section(sign * cav_y2, c_cav2, x_cav2, z_cav2, _naca4412_cavity_pts(c_cav2, 0.08, 0.23, 2.2)),
+                ],
+                ruled=True,
+            )
+            cav_a = loft(
+                [
+                    _wing_section(sign * cav_y0, chord_mm, 20.0, wing_z, _naca4412_cavity_pts(chord_mm, 0.40, 0.73, 2.2)),
+                    _wing_section(sign * cav_y1, c_mid, 20.0 - sweep_tip * 0.45, wing_z + 4.0, _naca4412_cavity_pts(c_mid, 0.40, 0.73, 2.2)),
+                    _wing_section(sign * cav_y2, c_cav2, x_cav2, z_cav2, _naca4412_cavity_pts(c_cav2, 0.40, 0.73, 2.2)),
+                ],
+                ruled=True,
+            )
+            spar_len = half_span * 0.56
+            spar_chan = (
+                Location((spar_x, sign * (spar_len * 0.5), spar_z))
+                * Rotation(90.0, 0.0, 0.0)
+                * Cylinder(radius=spar_r, height=spar_len + 2.0)
+            )
+            return outer_solid - cav_f - cav_a - spar_chan
+
+        wing_left = _hollow_wing_half(wing_left_outer, -1.0)
+        wing_right = _hollow_wing_half(wing_right_outer, +1.0)
         main_wing = Compound(children=[wing_left, wing_right])
 
-        # Twin carbon booms + V-tail (positioned cleanly clear of fuselage & wing)
+        # Printable modular root wing segment (<= 195 mm spanwise, open through-cavities + Ø8.22 mm spar channel)
+        seg_len = min(190.0, wingspan_mm / 6.0)
+        seg_frac = seg_len / (half_span * 0.55)
+        c_seg_end = chord_mm + (c_mid - chord_mm) * seg_frac
+        x_seg_end = 20.0 - (sweep_tip * 0.45) * seg_frac
+        z_seg_end = wing_z + 4.0 * seg_frac
+        wing_seg_outer = loft(
+            [
+                _wing_section(0.0, chord_mm, 20.0, wing_z),
+                _wing_section(seg_len, c_seg_end, x_seg_end, z_seg_end),
+            ],
+            ruled=True,
+        )
+        wing_seg_cav_f = loft(
+            [
+                _wing_section(-1.0, chord_mm, 20.0, wing_z, _naca4412_cavity_pts(chord_mm, 0.08, 0.23, 2.2)),
+                _wing_section(seg_len + 1.0, c_seg_end, x_seg_end, z_seg_end, _naca4412_cavity_pts(c_seg_end, 0.08, 0.23, 2.2)),
+            ],
+            ruled=True,
+        )
+        wing_seg_cav_a = loft(
+            [
+                _wing_section(-1.0, chord_mm, 20.0, wing_z, _naca4412_cavity_pts(chord_mm, 0.40, 0.73, 2.2)),
+                _wing_section(seg_len + 1.0, c_seg_end, x_seg_end, z_seg_end, _naca4412_cavity_pts(c_seg_end, 0.40, 0.73, 2.2)),
+            ],
+            ruled=True,
+        )
+        wing_seg_spar = (
+            Location((spar_x, seg_len * 0.5, spar_z))
+            * Rotation(90.0, 0.0, 0.0)
+            * Cylinder(radius=spar_r, height=seg_len + 4.0)
+        )
+        wing_section_root = wing_seg_outer - wing_seg_cav_f - wing_seg_cav_a - wing_seg_spar
+
+        # Twin carbon booms + lofted NACA 0009 symmetric airfoil V-tail (positioned cleanly clear of fuselage & wing)
         nacelle_y = wingspan_mm * 0.26
         nacelle_x = chord_mm * 0.58 + 38.0
         boom_l = fuse_l * 0.65
@@ -172,9 +281,44 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
         boom_l_part = Location((-fuse_l * 0.18, -nacelle_y, boom_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=7.0, height=boom_l)
         boom_r_part = Location((-fuse_l * 0.18, +nacelle_y, boom_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=7.0, height=boom_l)
         tail_x = -fuse_l * 0.50
-        # v20.0 fix: true upward V-tail dihedral (right-hand X rotation signs corrected) + -2.5° stabilizing trim incidence!
-        vtail_l = Location((tail_x, -nacelle_y * 0.52, wing_z + 28.0)) * Rotation(-32.0, -2.5, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
-        vtail_r = Location((tail_x, +nacelle_y * 0.52, wing_z + 28.0)) * Rotation(+32.0, -2.5, 0.0) * Box(90.0, nacelle_y * 0.95, 8.0)
+
+        def _naca0009_section(y_pos: float, c_mm: float, n_surf: int = 12) -> Face:
+            t_sym = 0.09
+            xs = [0.5 * (1.0 - math.cos(math.pi * k / n_surf)) for k in range(n_surf + 1)]
+            up: list[Vector] = []
+            lo: list[Vector] = []
+            for x in xs:
+                yt = 5.0 * t_sym * (
+                    0.2969 * math.sqrt(x)
+                    - 0.1260 * x
+                    - 0.3516 * (x ** 2)
+                    + 0.2843 * (x ** 3)
+                    - 0.1015 * (x ** 4)
+                )
+                yt = max(yt, 0.5 * 0.024 * (x ** 1.5))
+                x_local = (0.5 - x) * c_mm  # LE at +c/2, TE at -c/2 (centered at x=0)
+                up.append(Vector(x_local, y_pos, +yt * c_mm))
+                lo.append(Vector(x_local, y_pos, -yt * c_mm))
+            return Face(Wire.make_polygon(list(reversed(up)) + lo[1:], close=True))
+
+        vtail_span = nacelle_y * 0.95
+        vtail_l_local = loft(
+            [
+                _naca0009_section(-vtail_span * 0.5, 78.0),
+                _naca0009_section(+vtail_span * 0.5, 90.0),
+            ],
+            ruled=True,
+        )
+        vtail_r_local = loft(
+            [
+                _naca0009_section(-vtail_span * 0.5, 90.0),
+                _naca0009_section(+vtail_span * 0.5, 78.0),
+            ],
+            ruled=True,
+        )
+        # v21.0: Lofted NACA 0009 symmetric airfoil V-tail with true upward dihedral + -2.5° stabilizing trim incidence!
+        vtail_l = Location((tail_x, -nacelle_y * 0.52, wing_z + 28.0)) * Rotation(-32.0, -2.5, 0.0) * vtail_l_local
+        vtail_r = Location((tail_x, +nacelle_y * 0.52, wing_z + 28.0)) * Rotation(+32.0, -2.5, 0.0) * vtail_r_local
         airframe_booms = Compound(children=[boom_l_part, boom_r_part, vtail_l, vtail_r])
 
         # 3x Tilt/Lift Brushless Motors
@@ -317,6 +461,16 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
             ),
             MasterBomItem(
                 category="printed_cnc",
+                category_label="Ala Modular Hueca NACA 4412 (Cama ≤256 mm)",
+                part_code="VTOL-WING-01",
+                part_name="wing_section_root",
+                spec=f"Sección alar hueca NACA 4412 {seg_len:.0f} mm (pared 2.2 mm + canal larguero Ø8.22 mm)",
+                qty=6,
+                unit_cost_usd=6.5,
+                total_cost_usd=39.0,
+            ),
+            MasterBomItem(
+                category="printed_cnc",
                 category_label="Tren Flexible TPU-95A",
                 part_code="VTOL-SKID-L",
                 part_name="tpu_skid_left",
@@ -367,12 +521,14 @@ class VtolTiltRotorPlugin(ProjectFamilyPlugin):
             ("tilt_motors", motors, [196, 206, 218, 255], 0.88, 0.22),
             ("vtol_propellers", propellers, [14, 165, 233, 255], 0.28, 0.36),
         ]
-        # Orient printable ogive nose & rear tail upright (+Z) so they print nose-up with 0% overhangs!
+        # Orient printable ogive nose, rear tail, and hollow wing segment vertically (+Z) for 0% overhangs!
         fuselage_front_print = Rotation(0.0, -90.0, 0.0) * fuselage_front
         fuselage_rear_print = Rotation(0.0, 90.0, 0.0) * fuselage_rear
+        wing_section_root_print = Rotation(-90.0, 0.0, 0.0) * wing_section_root
         printable_parts = {
             "fuselage_front": fuselage_front_print,
             "fuselage_rear": fuselage_rear_print,
+            "wing_section_root": wing_section_root_print,
             "tpu_skid_left": tpu_skid_left,
             "tpu_skid_right": tpu_skid_right,
             "propeller_ccw": prop_ccw,

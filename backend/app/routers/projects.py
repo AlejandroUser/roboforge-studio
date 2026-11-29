@@ -458,6 +458,36 @@ def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
     )
 
 
+class ExternalAuditRequest(BaseModel):
+    include_calculix: bool = False
+
+
+@router.post("/external-audit/run")
+def run_external_physics_audit(req: ExternalAuditRequest) -> dict[str, Any]:
+    """RoboForge v21.0 — Independent External Physics Audit (NeuralFoil 0.3.3 + CalculiX 2.22 FEA)."""
+    from ..physics.calculix_fea import find_calculix_binary, run_v20_calculix_destruction_suite
+    from ..physics.external_aero_benchmark import run_uiuc_neuralfoil_propeller_audit
+
+    ccx_path = find_calculix_binary()
+    aero = run_uiuc_neuralfoil_propeller_audit()
+    out: dict[str, Any] = {
+        "calculix_available": bool(ccx_path),
+        "calculix_binary": str(ccx_path) if ccx_path else None,
+        "aero_summary": aero["summary"],
+        "calculix_summary": None,
+    }
+    if req.include_calculix and ccx_path:
+        ccx_res = run_v20_calculix_destruction_suite()
+        out["calculix_summary"] = {
+            "fpv_f1_loaded_hz": ccx_res.get("case_a_organic_fpv", {}).get("f1_loaded_hz"),
+            "fpv_sf_xy": ccx_res.get("case_a_organic_fpv", {}).get("sf_xy"),
+            "rov_peak_vm_mpa": ccx_res.get("case_c1_rov_pa12_cf", {}).get("peak_von_mises_mpa"),
+            "rov_sf_z": ccx_res.get("case_c1_rov_pa12_cf", {}).get("sf_z"),
+            "rov_buckle_lambda": ccx_res.get("case_c1_rov_pa12_cf", {}).get("buckle_lambda_cr"),
+        }
+    return out
+
+
 @router.post("/{family}/generate", response_model=ProjectGenerateResponse)
 def generate_project_for_family(
     family: str,

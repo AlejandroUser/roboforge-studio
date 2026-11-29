@@ -82,7 +82,29 @@ FPV_PRESETS: dict[str, dict[str, Any]] = {
             "motor_pcd_mm": 19.0,
             "plate_thickness_mm": 5.0,
             "battery_mah": 4000.0,
+            "battery_chemistry": "li_ion",
             "motor_thrust_g": 1650.0,
+        },
+    },
+    "suas_endurance_7in": {
+        "id": "suas_endurance_7in",
+        "name": 'SUAS Endurance 7" T-Beam (285 mm · 6S 5000 mAh Li-Ion)',
+        "subtitle": "Chasis T-Beam 285 mm (229 mm cama X1C) · 2806.5 + 7035×2 Eppler · Payload EO/IR 350 g · >20 min @ 25 kt",
+        "defaults": {
+            "prop_inch": 7.0,
+            "prop_pitch_inch": 3.5,
+            "prop_blades": 2,
+            "prop_rpm": 15200.0,
+            "prop_airfoil": "eppler_e63",
+            "prop_style": "conventional",
+            "wheelbase_mm": 285.0,
+            "stack_mm": 30.5,
+            "motor_pcd_mm": 19.0,
+            "plate_thickness_mm": 5.0,
+            "battery_mah": 5000.0,
+            "battery_chemistry": "li_ion",
+            "payload_g": 350.0,
+            "motor_thrust_g": 1680.0,
         },
     },
 }
@@ -114,11 +136,13 @@ class FpvDronePlugin(ProjectFamilyPlugin):
         prop_rpm = float(cfg.get("prop_rpm", 22500.0))
         prop_airfoil = str(cfg.get("prop_airfoil", "naca4412"))
         prop_style = str(cfg.get("prop_style", "conventional"))
-        wheelbase = max(120.0, min(255.0, float(cfg.get("wheelbase_mm", 215.0))))
+        wheelbase = max(120.0, min(300.0, float(cfg.get("wheelbase_mm", 215.0))))
         stack_mm = float(cfg.get("stack_mm", 30.5))
         motor_pcd = float(cfg.get("motor_pcd_mm", 16.0))
         plate_t = max(2.5, min(6.0, float(cfg.get("plate_thickness_mm", 4.0))))
         batt_mah = float(cfg.get("battery_mah", 1300.0))
+        batt_chem = str(cfg.get("battery_chemistry", "lipo")).strip().lower()
+        payload_g = max(0.0, float(cfg.get("payload_g", 0.0)))
         explicit_thrust = "motor_thrust_g" in (req.params or {})
         motor_thrust_g = float(cfg.get("motor_thrust_g", 1150.0))
 
@@ -170,7 +194,7 @@ class FpvDronePlugin(ProjectFamilyPlugin):
 
         with BuildPart() as bot_bp:
             extrude(bot_sk.sketch.faces()[0], amount=plate_t)
-            # v20.0 fix: vertical T-Beam stiffening ribs (+6 mm) along all 4 FDM arms -> pushes f1 > 125 Hz (clears 30-80 Hz PID band!)
+            # v20.0/v21.0 fix: vertical T-Beam stiffening ribs (+6 mm) along all 4 FDM arms -> pushes f1 > 95 Hz (clears 30-80 Hz PID band!)
             rib_h = 6.0 if prop_inch >= 4.5 else 3.5
             rib_w = max(3.6, arm_w * 0.34)
             with BuildSketch(Plane.XY.offset(plate_t)) as rib_sk:
@@ -284,14 +308,33 @@ class FpvDronePlugin(ProjectFamilyPlugin):
         props_mass_g = round(4.0 * (prop_ccw_raw.volume / 1000.0) * density, 1)
         electronics_g = 48.0 if prop_inch <= 3.5 else (95.0 if prop_inch <= 5.5 else 130.0)
         motors_g = 4.0 * (12.0 if prop_inch <= 3.5 else (33.0 if prop_inch <= 5.5 else 52.0))
-        batt_g = batt_mah * (0.11 if prop_inch <= 3.5 else 0.165)
-        auw_g = round(frame_mass_g + props_mass_g + electronics_g + motors_g + batt_g, 1)
+        # 6S1P 21700 Li-Ion (Molicel P45B/P50B) ~0.088 g/mAh vs high-C LiPo ~0.165 g/mAh
+        if batt_chem == "li_ion":
+            batt_g = batt_mah * 0.088
+        else:
+            batt_g = batt_mah * (0.11 if prop_inch <= 3.5 else 0.165)
+        auw_g = round(frame_mass_g + props_mass_g + electronics_g + motors_g + batt_g + payload_g, 1)
         total_thrust_g = round(4.0 * motor_thrust_g, 1)
         twr = round(total_thrust_g / max(auw_g, 1.0), 2)
         hover_throttle_pct = round(min(95.0, (auw_g / max(total_thrust_g, 1.0)) * 100.0), 1)
         # Approximate cruise draw (A) -> flight time (min)
-        cruise_a = max(4.0, (auw_g / 1000.0) * 18.0)
-        flight_time_min = round((batt_mah / 1000.0) * 0.80 / cruise_a * 60.0, 1)
+        cruise_a = max(4.0, (auw_g / 1000.0) * (10.5 if prop_inch >= 6.5 else 18.0))
+        usable_frac = 0.85 if batt_chem == "li_ion" else 0.80
+        flight_time_min = round((batt_mah / 1000.0) * usable_frac / cruise_a * 60.0, 1)
+
+        # T-beam arm bending stiffness & 1st natural frequency (flange: arm_w x plate_t + web: rib_w x rib_h)
+        e_xy_mpa = float(material.get("youngs_xy_mpa", material.get("e_mpa", 6500.0)))
+        a_f = arm_w * plate_t
+        a_w = rib_w * rib_h
+        y_bar = (a_f * (plate_t * 0.5) + a_w * (plate_t + rib_h * 0.5)) / max(a_f + a_w, 1e-6)
+        i_tbeam_mm4 = (
+            (arm_w * (plate_t ** 3) / 12.0 + a_f * ((plate_t * 0.5 - y_bar) ** 2))
+            + (rib_w * (rib_h ** 3) / 12.0 + a_w * ((plate_t + rib_h * 0.5 - y_bar) ** 2))
+        )
+        free_arm_m = max(0.035, (arm_r - hub_w * 0.42) / 1000.0)
+        tip_mass_kg = (motors_g / 4.0 + props_mass_g / 4.0) / 1000.0
+        arm_k_n_per_m = 3.0 * (e_xy_mpa * 1e6) * (i_tbeam_mm4 * 1e-12) / (free_arm_m ** 3)
+        arm_f1_hz = (1.0 / (2.0 * math.pi)) * math.sqrt(arm_k_n_per_m / max(tip_mass_kg, 0.01))
 
         metrics = {
             "auw_mass_g": auw_g,
@@ -309,6 +352,14 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             "flight_time_min": flight_time_min,
             "wheelbase_mm": round(wheelbase, 1),
             "prop_inch": prop_inch,
+            "battery_mah": batt_mah,
+            "battery_chemistry": batt_chem,
+            "arm_rib_h_mm": rib_h,
+            "arm_rib_w_mm": round(rib_w, 2),
+            "arm_tbeam_i_mm4": round(i_tbeam_mm4, 1),
+            "arm_stiffness_n_per_m": round(arm_k_n_per_m, 1),
+            "arm_1st_bending_hz": round(arm_f1_hz, 1),
+            "esc_vented": True,
         }
 
         bom = [

@@ -210,4 +210,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  runExternalAudit: (include_calculix = false) =>
+    reqJson<{
+      calculix_available: boolean;
+      calculix_binary: string | null;
+      aero_summary: {
+        nf_bemt_ct_mae_pct: number;
+        nf_bemt_cp_mae_pct: number;
+        uiuc_cp_mae_pct: number;
+        uiuc_eta_mae_pct: number;
+      };
+      calculix_summary: {
+        fpv_f1_loaded_hz?: number;
+        fpv_sf_xy?: number;
+        rov_peak_vm_mpa?: number;
+        rov_sf_z?: number;
+        rov_buckle_lambda?: number;
+      } | null;
+    }>("/api/projects/external-audit/run", {
+      method: "POST",
+      body: JSON.stringify({ include_calculix }),
+    }),
 };

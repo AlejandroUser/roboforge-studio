@@ -40,10 +40,12 @@ def simulate_coupled_drone_mission(
     altitude_m: float = 0.0,
     ambient_temp_c: float = 25.0,
     wind_kmh: float = 15.0,
+    v_wind_ms: float | None = None,
     material_id: str = "pa12_cf",
     n_rotors: int = 4,
+    cell_cutoff_v: float = 3.50,
 ) -> dict[str, Any]:
-    """Run coupled time-stepped Aero-Electrical-Thermal mission simulation (1 s steps until 3.50V/cell)."""
+    """Run coupled time-stepped Aero-Electrical-Thermal mission simulation (2 s steps until cutoff)."""
     mat = get_orthotropic_material(material_id)
     radius_m = (prop_inch * 0.0254) / 2.0
     disk_area_one_m2 = math.pi * (radius_m ** 2)
@@ -56,12 +58,21 @@ def simulate_coupled_drone_mission(
     net_thrust_per_motor_n = (bemt_thrust_per_motor_g / 1000.0 * 9.80665) * rho_ratio * (1.0 - blockage_loss_frac)
     max_total_thrust_n = n_rotors * net_thrust_per_motor_n
 
-    # 2. Required thrust to hold hover + counter wind drag
+    # 2. Required thrust to hold hover + counter parasitic & rotor H-force crosswind drag (v21.0)
     w_n = (auw_g / 1000.0) * 9.80665
-    v_wind_ms = max(0.0, wind_kmh) / 3.6
-    f_wind_n = 0.5 * rho_alt * 0.95 * 0.0165 * (v_wind_ms ** 2)
+    v_w = max(0.0, float(v_wind_ms)) if v_wind_ms is not None else (max(0.0, wind_kmh) / 3.6)
+    frontal_area_m2 = 0.0175 * ((prop_inch / 5.0) ** 1.15)
+    f_para_n = 0.5 * rho_alt * 1.05 * frontal_area_m2 * (v_w ** 2)
+    # Rotor H-force (in-plane blade drag in edgewise crosswind ~ 0.65x parasitic drag + linear inflow term)
+    v_tip_ms = max(25.0, 2.0 * math.pi * radius_m * (motor_rpm_nom / 60.0))
+    mu_adv = min(0.45, v_w / v_tip_ms)
+    f_h_force_n = 0.65 * f_para_n + 0.018 * w_n * (mu_adv / 0.08)
+    f_wind_n = f_para_n + f_h_force_n
     req_thrust_n = math.hypot(w_n, f_wind_n)
     req_thrust_per_motor_n = req_thrust_n / max(n_rotors, 1)
+    # Leishman forward-flight profile power factor (1 + 4.65 * mu^2) + propulsive drag power
+    profile_power_mult = 1.0 + 4.65 * (mu_adv ** 2)
+    p_propulsive_one_w = (f_wind_n * v_w) / max(n_rotors * 0.72, 1.0)
 
     # 3. Vortex Ring State (VRS) & Cheeseman-Bennett Ground Effect
     v_h = math.sqrt(max(req_thrust_per_motor_n, 0.1) / max(2.0 * rho_alt * disk_area_one_m2, 1e-6))
@@ -100,9 +111,9 @@ def simulate_coupled_drone_mission(
     if feasible_flight:
         for _ in range(1800):  # up to 60 min max
             ocv_pack = cells_s * _lipo_ocv_per_cell(soc)
-            # Required mechanical power scales as (T_req / T_max)^1.5
+            # Required mechanical power scales as (T_req / T_max)^1.5 + forward-flight H-force & profile power
             throttle_frac = min(1.0, req_thrust_n / max(max_total_thrust_n, 1e-6))
-            p_mech_one = bemt_power_per_motor_w * (throttle_frac ** 1.5)
+            p_mech_one = bemt_power_per_motor_w * (throttle_frac ** 1.5) * profile_power_mult + p_propulsive_one_w
             # ESC + motor efficiency (~0.82 nominal, degraded slightly by copper heat)
             r_winding = r_winding_25 * (1.0 + 0.00393 * max(0.0, t_stator - 25.0))
             v_est = max(cells_s * 3.1, ocv_pack - v_pol)
@@ -125,7 +136,7 @@ def simulate_coupled_drone_mission(
 
             # Check voltage-limited thrust margin (available thrust drops as (v_term / v_nom_full)^2)
             avail_thrust_n = max_total_thrust_n * ((v_term / v_nom_full) ** 2)
-            if v_cell <= 3.50 or soc <= 0.05 or avail_thrust_n < req_thrust_n * 1.05:
+            if v_cell <= cell_cutoff_v or soc <= 0.05 or avail_thrust_n < req_thrust_n * 1.05:
                 break
 
             # Update polarization voltage & SoC
@@ -133,7 +144,7 @@ def simulate_coupled_drone_mission(
             soc = max(0.0, soc - (i_pack * dt) / max(cap_as, 1.0))
 
             # Update stator & motor-mount thermal network
-            v_flow = max(2.0, v_h + 0.5 * v_wind_ms)
+            v_flow = max(2.0, v_h + 0.5 * v_w)
             h_conv_w_k = (0.38 + 0.045 * v_flow) * (1.0 if prop_inch <= 5.5 else 1.25)
             q_gen_one = p_copper_one + p_iron_one
             q_cool_one = h_conv_w_k * (t_stator - ambient_temp_c)
@@ -169,6 +180,8 @@ def simulate_coupled_drone_mission(
         "flight_time_min": flight_time_min,
         "hover_throttle_net_pct": round(hover_throttle_init * 100.0, 1),
         "arm_blockage_loss_pct": round(blockage_loss_frac * 100.0, 2),
+        "wind_drag_total_n": round(f_wind_n, 2),
+        "rotor_h_force_n": round(f_h_force_n, 2),
         "vrs_induced_vel_ms": round(v_h, 2),
         "vrs_max_safe_descent_ms": max_safe_descent_ms,
         "ground_effect_boost_factor": round(ige_factor, 3),

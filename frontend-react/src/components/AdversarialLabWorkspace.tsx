@@ -29,6 +29,28 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
   const [extraPayloadG, setExtraPayloadG] = useState(170);
   const [tpuSkids, setTpuSkids] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [extBusy, setExtBusy] = useState(false);
+  const [extAudit, setExtAudit] = useState<{
+    calculix_available: boolean;
+    aero_summary: { nf_bemt_ct_mae_pct: number; nf_bemt_cp_mae_pct: number; uiuc_eta_mae_pct: number };
+    calculix_summary: { fpv_f1_loaded_hz?: number; rov_sf_z?: number; rov_buckle_lambda?: number } | null;
+  } | null>(null);
+
+  const runExtAudit = async () => {
+    setExtBusy(true);
+    onStatus?.("Ejecutando Auditoría Externa v21.0 (NeuralFoil 0.3.3 + CalculiX 2.22 FEA)...");
+    try {
+      const res = await api.runExternalAudit(false);
+      setExtAudit(res);
+      onStatus?.(
+        `Auditoría Externa OK: NeuralFoil CT MAE ${res.aero_summary.nf_bemt_ct_mae_pct}% · CP MAE ${res.aero_summary.nf_bemt_cp_mae_pct}% · CalculiX ${res.calculix_available ? "v2.22 LISTO" : "N/D"}.`
+      );
+    } catch (err) {
+      onStatus?.(`Error en Auditoría Externa: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExtBusy(false);
+    }
+  };
 
   const runLab = async () => {
     setBusy(true);
@@ -59,7 +81,7 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>⚔️ Laboratorio Adversarial</span>
-        <span className="badge-tag">v17.0</span>
+        <span className="badge-tag">v21.0</span>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 5, marginBottom: 10 }}>
@@ -122,6 +144,47 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
       >
         {busy ? "⚔️ Ejecutando 5 Motores Físicos..." : "⚔️ Ejecutar Auditoría Completa"}
       </button>
+
+      <button
+        type="button"
+        className="btn-tool"
+        disabled={extBusy}
+        style={{ width: "100%", marginTop: 8, padding: "8px 10px", fontWeight: 600 }}
+        onClick={runExtAudit}
+      >
+        {extBusy ? "🔬 Validando NeuralFoil + CalculiX..." : "🔬 Auditoría Externa (NeuralFoil + CalculiX)"}
+      </button>
+
+      {extAudit && (
+        <div
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            borderRadius: 8,
+            background: "rgba(15, 23, 42, 0.7)",
+            border: "1px solid rgba(56, 189, 248, 0.35)",
+            fontSize: 11,
+            lineHeight: 1.45,
+          }}
+        >
+          <div style={{ fontWeight: 700, color: "#38bdf8", marginBottom: 4 }}>
+            ✓ Validación Independiente v21.0
+          </div>
+          <div>
+            NeuralFoil BEMT: <strong>CT MAE {extAudit.aero_summary.nf_bemt_ct_mae_pct}%</strong> ·{" "}
+            <strong>CP MAE {extAudit.aero_summary.nf_bemt_cp_mae_pct}%</strong>
+          </div>
+          <div>
+            UIUC Túnel de Viento: <strong>η MAE {extAudit.aero_summary.uiuc_eta_mae_pct}%</strong>
+          </div>
+          <div>
+            CalculiX 2.22 FEA 3D:{" "}
+            <strong style={{ color: extAudit.calculix_available ? "#4ade80" : "#fbbf24" }}>
+              {extAudit.calculix_available ? "ccx.exe DISPONIBLE" : "No instalado"}
+            </strong>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

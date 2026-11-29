@@ -767,7 +767,7 @@ def _gen_organic_fpv_drone(
     hub_w = max(40.0, stack_mm + 14.0)
     pad_r = max(12.0, motor_pcd * 0.74)
     t_beam_rib_h = float(params.get("t_beam_rib_mm", 11.5 if prop_in >= 5.0 else 6.0))
-    t_beam_rib_w = max(8.5, arm_w * 0.56)
+    t_beam_rib_w = max(9.6, arm_w * 0.64) if prop_in >= 5.0 else max(8.5, arm_w * 0.56)
     hybrid_carbon_tube = bool(params.get("hybrid_carbon_tube", False))
     tube_od_mm = float(params.get("carbon_tube_od_mm", 8.0)) + 0.22  # v14.8 +0.22mm FDM clearance
     if hybrid_carbon_tube:
@@ -815,30 +815,48 @@ def _gen_organic_fpv_drone(
     with BuildPart() as bot_bp:
         extrude(bot_sk.sketch.faces()[0], amount=plate_t)
         if t_beam_rib_h > 0.5:
-            # v19.0 Variable-Depth Tapered T-Beam Ribs (0% overhangs on flat bed, -12% rib mass!)
-            outer_h = max(3.5, t_beam_rib_h * 0.58)
-            root_extra_h = max(1.5, t_beam_rib_h - outer_h)
-            with BuildSketch(Plane.XY.offset(plate_t)) as rib_sk:
+            # v21.0 3-Tier Graduated Taper T-Beam Ribs (0% overhangs on flat bed, smooth bending-moment transition!)
+            # Tier 1 (outer 70%..100%): 0.60 * H | Tier 2 (mid 40%..70%): 0.80 * H | Tier 3 (root 0..40%): 1.00 * H
+            tier1_h = max(3.5, t_beam_rib_h * 0.60)
+            tier2_h = max(1.0, t_beam_rib_h * 0.20)
+            tier3_h = max(1.0, t_beam_rib_h - tier1_h - tier2_h)
+            rib_start = 0.22
+            rib_end = max(0.66, 1.0 - (pad_r + 2.5) / max(arm_r, 1.0))
+            r_mid_end = rib_start + 0.70 * (rib_end - rib_start)
+            r_root_end = rib_start + 0.42 * (rib_end - rib_start)
+
+            # Tier 1: Full rib span (0.60 * t_beam_rib_h)
+            with BuildSketch(Plane.XY.offset(plate_t)) as rib_t1_sk:
                 RectangleRounded(hub_l * 0.88, hub_w * 0.88, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
                 for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
-                    rib_start = 0.24
-                    rib_end = max(0.62, 1.0 - (pad_r + 3.0) / max(arm_r, 1.0))
                     rib_mid = 0.5 * (rib_start + rib_end)
                     rib_len = max(14.0, (rib_end - rib_start) * arm_r)
                     with Locations((mx * rib_mid, my * rib_mid)):
                         RectangleRounded(rib_len, t_beam_rib_w, radius=2.5, rotation=ang_deg, mode=Mode.ADD)
-            extrude(rib_sk.sketch.faces()[0], amount=outer_h, mode=Mode.ADD)
+            extrude(rib_t1_sk.sketch.faces()[0], amount=tier1_h, mode=Mode.ADD)
 
-            # High-bending-moment root step (hub spine + inner 58% of each arm)
-            with BuildSketch(Plane.XY.offset(plate_t + outer_h)) as root_rib_sk:
+            # Tier 2: Mid-arm graduated step (40%..70% span -> 0.80 * t_beam_rib_h)
+            with BuildSketch(Plane.XY.offset(plate_t + tier1_h)) as rib_t2_sk:
                 RectangleRounded(hub_l * 0.86, hub_w * 0.86, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
                 for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
-                    r_start, r_end = 0.24, 0.58
-                    with Locations((mx * 0.5 * (r_start + r_end), my * 0.5 * (r_start + r_end))):
-                        RectangleRounded((r_end - r_start) * arm_r, t_beam_rib_w * 0.92, radius=2.2, rotation=ang_deg, mode=Mode.ADD)
-            extrude(root_rib_sk.sketch.faces()[0], amount=root_extra_h, mode=Mode.ADD)
+                    m_mid = 0.5 * (rib_start + r_mid_end)
+                    m_len = max(10.0, (r_mid_end - rib_start) * arm_r)
+                    with Locations((mx * m_mid, my * m_mid)):
+                        RectangleRounded(m_len, t_beam_rib_w * 0.94, radius=2.2, rotation=ang_deg, mode=Mode.ADD)
+            extrude(rib_t2_sk.sketch.faces()[0], amount=tier2_h, mode=Mode.ADD)
+
+            # Tier 3: High-bending-moment root spine (inner 40% span -> 1.00 * t_beam_rib_h)
+            with BuildSketch(Plane.XY.offset(plate_t + tier1_h + tier2_h)) as rib_t3_sk:
+                RectangleRounded(hub_l * 0.84, hub_w * 0.84, radius=6.0)
+                RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
+                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+                    rt_mid = 0.5 * (rib_start + r_root_end)
+                    rt_len = max(8.0, (r_root_end - rib_start) * arm_r)
+                    with Locations((mx * rt_mid, my * rt_mid)):
+                        RectangleRounded(rt_len, t_beam_rib_w * 0.88, radius=2.0, rotation=ang_deg, mode=Mode.ADD)
+            extrude(rib_t3_sk.sketch.faces()[0], amount=tier3_h, mode=Mode.ADD)
 
         # v19.0 Captive M3 Hexagonal Nut Traps underneath FC stack holes (5.5 mm AF + 0.22 mm clearance)
         if not hybrid_carbon_tube:

@@ -432,7 +432,7 @@ export const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
     <>
       <div className="section-card">
         <div className="section-title">
-          <span>Proyectos 3D &amp; Generativo (v19.0)</span>
+          <span>Proyectos 3D &amp; Generativo (v21.0)</span>
         </div>
 
         {/* Family selector + Generative SIMP 3D button */}

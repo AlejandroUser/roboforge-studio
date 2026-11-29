@@ -120,21 +120,36 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
         )
         pressure_hull_print = hull_bp.part + taper_ring
 
-        # F-04 (v18.1): 3 REAL 3D self-supporting internal stiffening rings matching L_bay = L/3 buckling physics!
+        # v21.0: 3 mm 45-deg internal chamfer ring at bottom-cap-to-wall corner (z = cap_t, 0% overhangs!)
+        bot_chamfer_h = 3.0
+        bot_chamfer_r = max(12.0, r_in - bot_chamfer_h)
+        bot_chamfer = Location((0.0, 0.0, cap_t + bot_chamfer_h * 0.5)) * (
+            Cylinder(radius=r_in + 0.5, height=bot_chamfer_h)
+            - Cone(bottom_radius=bot_chamfer_r, top_radius=r_in, height=bot_chamfer_h)
+        )
+        pressure_hull_print = pressure_hull_print + bot_chamfer
+
+        # F-04 (v21.0): 3 REAL 3D self-supporting internal stiffening rings with symmetric 45-deg top & bottom bevels
+        # (reduces CalculiX 2.22 ring-root Von Mises stress concentration while preserving 0% overhangs!)
         ring_depth = 3.8
         ring_r_inner = max(12.0, r_in - ring_depth)
+        bevel_h = 4.0  # > ring_depth -> ~43.5 deg slope (strictly <= 45 deg overhang limit)
+        band_h = 4.0
         for z_frac in (0.28, 0.52, 0.74):
             zr = cap_t + (hull_l - cap_t - 24.0) * z_frac
-            # Lower 45-deg self-supporting bevel + 4 mm straight stiffening rib
-            ring_bevel = Location((0.0, 0.0, zr - 2.0)) * (
-                Cylinder(radius=r_in + 0.5, height=4.2)
-                - Cone(bottom_radius=r_in, top_radius=ring_r_inner, height=4.2)
+            ring_bot_bevel = Location((0.0, 0.0, zr - bevel_h * 0.5)) * (
+                Cylinder(radius=r_in + 0.5, height=bevel_h)
+                - Cone(bottom_radius=r_in, top_radius=ring_r_inner, height=bevel_h)
             )
-            ring_band = Location((0.0, 0.0, zr + 2.0)) * (
-                Cylinder(radius=r_in + 0.5, height=4.0)
-                - Cylinder(radius=ring_r_inner, height=4.4)
+            ring_band = Location((0.0, 0.0, zr + band_h * 0.5)) * (
+                Cylinder(radius=r_in + 0.5, height=band_h)
+                - Cylinder(radius=ring_r_inner, height=band_h + 0.4)
             )
-            pressure_hull_print = pressure_hull_print + ring_bevel + ring_band
+            ring_top_bevel = Location((0.0, 0.0, zr + band_h + bevel_h * 0.5)) * (
+                Cylinder(radius=r_in + 0.5, height=bevel_h)
+                - Cone(bottom_radius=ring_r_inner, top_radius=r_in, height=bevel_h)
+            )
+            pressure_hull_print = pressure_hull_print + ring_bot_bevel + ring_band + ring_top_bevel
 
         # F-03 (v18.1): Separate Printable 12 mm Bolted Endcap Lid with REAL 3D O-ring groove (0% overhangs!)
         with BuildSketch(Plane.XY) as lid_sk:
@@ -174,6 +189,13 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
         # Assembly placement (clean non-overlapping Z zones: frame at z=-r_out-22..-r_out-6, hull centered z=0, lid at +X)
         hull_asm = Location((-hull_l * 0.5, 0.0, 0.0)) * Rotation(0.0, 90.0, 0.0) * pressure_hull_print
         lid_asm = Location((hull_l * 0.5 + 1.5, 0.0, 0.0)) * Rotation(0.0, 90.0, 0.0) * hull_lid_print
+        # v21.0: Visible Anodized Al6061-T6 Rear Heatsink Plate mounted on exterior +X face of hull_lid (0.5 mm clearance -> 0 collisions)
+        heatsink_h = 5.0
+        heatsink_asm = (
+            Location((hull_l * 0.5 + 1.5 + cap_t + 0.5 + heatsink_h * 0.5, 0.0, 0.0))
+            * Rotation(0.0, 90.0, 0.0)
+            * Cylinder(radius=r_out * 0.82, height=heatsink_h)
+        )
         frame_asm = Location((0.0, 0.0, -(r_out + 24.0))) * rov_frame_print
         foam_asm = Location((0.0, 0.0, r_out + 24.0)) * Box(hull_l * 0.82, hull_od * 0.85, 32.0)
 
@@ -282,6 +304,7 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             node_specs=[
                 ("pressure_hull", hull_asm, [234, 179, 8, 255], 0.18, 0.32),
                 ("hull_lid", lid_asm, [245, 158, 11, 255], 0.20, 0.32),
+                ("al6061_heatsink", heatsink_asm, [205, 214, 224, 255], 0.90, 0.22),
                 ("buoyancy_foam", foam_asm, [248, 250, 252, 255], 0.05, 0.72),
                 ("rov_frame", frame_asm, [42, 52, 66, 255], 0.30, 0.44),
                 ("thrusters", thrusters_asm, [14, 165, 233, 255], 0.28, 0.36),
@@ -295,6 +318,7 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             explode_vectors={
                 "pressure_hull": [0.0, 0.0, 12.0],
                 "hull_lid": [48.0, 0.0, 12.0],
+                "al6061_heatsink": [68.0, 0.0, 12.0],
                 "buoyancy_foam": [0.0, 0.0, 48.0],
                 "rov_frame": [0.0, 0.0, -36.0],
                 "thrusters": [0.0, 46.0, 0.0],

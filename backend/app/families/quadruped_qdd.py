@@ -43,7 +43,7 @@ QUADRUPED_PRESETS: dict[str, dict[str, Any]] = {
             "leg_upper_mm": 150.0,
             "leg_lower_mm": 150.0,
             "gear_ratio": 12.0,
-            "motor_peak_torque_nm": 2.6,
+            "motor_peak_torque_nm": 2.83,
             "payload_kg": 1.5,
         },
     },
@@ -137,11 +137,13 @@ class QuadrupedQDDPlugin(ProjectFamilyPlugin):
 
         # 3. Exact Connected 3D Kinematics in GLB Assembly (0 mm gaps between hip -> knee -> ankle -> foot!)
         hip_z = body_h * 0.5
+        hip_x = body_l * 0.42
+        hip_y = body_w * 0.5 + 16.0
         hip_pts = [
-            (body_l * 0.38, -(body_w * 0.5 + 16.0)),
-            (body_l * 0.38, +(body_w * 0.5 + 16.0)),
-            (-body_l * 0.38, -(body_w * 0.5 + 16.0)),
-            (-body_l * 0.38, +(body_w * 0.5 + 16.0)),
+            (hip_x, -hip_y),
+            (hip_x, +hip_y),
+            (-hip_x, -hip_y),
+            (-hip_x, +hip_y),
         ]
         # 12 QDD actuators represented cleanly (hip abduction + hip pitch + knee drive)
         act_solids = []
@@ -210,6 +212,14 @@ class QuadrupedQDDPlugin(ProjectFamilyPlugin):
             "drop_03m_safety_factor": drop_sf,
             "max_trot_speed_ms": max_trot_speed_ms,
             "gear_ratio": ratio,
+            "body_len_mm": round(body_l, 1),
+            "body_w_mm": round(body_w, 1),
+            "wheelbase_mm": round(hip_x * 2.0, 1),
+            "track_width_mm": round((hip_y + 22.0) * 2.0, 1),
+            "leg_upper_mm": round(l_up, 1),
+            "leg_lower_mm": round(l_lo, 1),
+            "leg_lower_w_mm": 28.0,
+            "leg_lower_t_mm": 16.0,
         }
         bom = [
             MasterBomItem(category="printed_cnc", category_label="Torso Modular 2 Piezas", part_code="QD-TRS-01", part_name="torso", spec=f"2× Semitorso atornillado {half_l:.0f}×{body_w:.0f} mm ({torso_mass_g:.0f} g total)", qty=2, unit_cost_usd=10.0, total_cost_usd=20.0),
