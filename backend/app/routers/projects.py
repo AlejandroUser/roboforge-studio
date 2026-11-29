@@ -310,9 +310,9 @@ def run_adversarial_lab(req: AdversarialLabRequest) -> dict[str, Any]:
     yield_z = float(mat.get("yield_xy_mpa", mat.get("yield_z_mpa", 68.0))) * 0.65
     density = float(mat.get("density_g_cm3", 1.18))
 
-    design_hash = "adv_" + hashlib.sha256(
-        json.dumps({"p": req.preset_id, "m": req.material_id}, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:10]
+    design_hash = hashlib.sha256(
+        json.dumps({"adv_lab": True, "p": req.preset_id, "m": req.material_id}, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
     out_dir = get_export_dir(design_hash)
 
     if spec["kind"] == "hexacopter_x8":
