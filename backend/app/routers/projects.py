@@ -431,15 +431,15 @@ class MissionDesignerRequest(BaseModel):
 def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
     """RoboForge v18.0 — 100% Offline Prompt-to-Robot Autonomous Mission Designer."""
     from ..physics.mission_designer import solve_mission_prompt
-    from ..storage import EXPORTS_DIR
 
     materials = load_materials()
     printers = load_printers()
+    export_root = get_export_dir("00000000").parent
     return solve_mission_prompt(
         prompt=req.prompt,
         materials=materials,
         printers=printers,
-        export_root=EXPORTS_DIR,
+        export_root=export_root,
         printer_id=req.printer_id,
     )
 
