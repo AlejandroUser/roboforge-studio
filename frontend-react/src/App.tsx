@@ -4,6 +4,7 @@ import { ArmDatabaseModal } from "./components/ArmDatabaseModal";
 import { AssemblyTree } from "./components/AssemblyTree";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette";
 import { ProjectsInspector, ProjectsSidebar } from "./components/families/ProjectsWorkspace";
+import { AdversarialLabInspector, AdversarialLabSidebar } from "./components/AdversarialLabWorkspace";
 import { OrganicStudioInspector, OrganicStudioSidebar } from "./components/OrganicStudioWorkspace";
 import { MechatronicsPanel } from "./components/MechatronicsPanel";
 import { ModularArmPanel } from "./components/ModularArmPanel";
@@ -16,6 +17,7 @@ import type {
   ArmSlotKey,
   EnvironmentMode,
   FEAResult,
+  AdversarialLabResponse,
   FamilyId,
   GenerateResponse,
   GyroidResult,
@@ -357,6 +359,7 @@ export default function App() {
   const [projectInitialMode, setProjectInitialMode] = useState<"families" | "simp3d">("families");
   // v14.0 Dedicated Organic Sculpting Studio state (6 domains)
   const [organicRes, setOrganicRes] = useState<OrganicStudioResponse | null>(null);
+  const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
   const [organicMaterialId, setOrganicMaterialId] = useState<string>("pa12_cf");
   const [organicPrinterId, setOrganicPrinterId] = useState<string>("bambu_x1c");
 
@@ -567,7 +570,7 @@ export default function App() {
   }, [structuralKey]);
 
   const runFea = async (overrideDir?: "y_inplane" | "z_outofplane", overrideDef?: number) => {
-    if (!genRes || !activeVariant || state.family === "arm" || state.family === "projects" || state.family === "organic") return;
+    if (!genRes || !activeVariant || state.family === "arm" || state.family === "projects" || state.family === "organic" || state.family === "adversarial") return;
     const dir = overrideDir ?? loadDir;
     const def = overrideDef ?? deformScale;
     setBusyLabel("Resolviendo FEA 3D Ortotrópico + Modal + Pandeo...");
@@ -1365,6 +1368,8 @@ export default function App() {
   const activeGlbUrl =
     state.family === "organic"
       ? organicRes?.glb_url || null
+      : state.family === "adversarial"
+        ? advLabRes?.glb_url || null
       : state.family === "projects"
       ? projectRes?.files?.glb || null
       : state.family === "arm"
@@ -1575,7 +1580,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v16.5 · R3F</span>
+            <span className="brand-badge">PRO v17.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1586,6 +1591,7 @@ export default function App() {
                 ["arm", "Brazo Completo"],
                 ["projects", "Proyectos 3D"],
                 ["organic", "🧬 Esculpido Orgánico"],
+                ["adversarial", "⚔️ Lab Adversarial"],
               ] as Array<[FamilyId, string]>
             ).map(([fid, label]) => (
               <button
@@ -2577,8 +2583,19 @@ export default function App() {
             />
           )}
 
+          {state.family === "adversarial" && (
+            <AdversarialLabSidebar
+              materials={materials}
+              onResult={(res) => {
+                setAdvLabRes(res);
+                setExplodeFactor(0);
+              }}
+              onStatus={(msg) => showToast(msg)}
+            />
+          )}
+
           {/* SHARED MATERIAL & PRINTER */}
-          {state.family !== "projects" && state.family !== "organic" && (
+          {state.family !== "projects" && state.family !== "organic" && state.family !== "adversarial" && (
           <div className="section-card">
             <div className="section-title">
               <span>Material e Impresora 3D</span>
@@ -3060,6 +3077,7 @@ export default function App() {
 
           {state.family === "projects" && <ProjectsInspector result={projectRes} />}
           {state.family === "organic" && <OrganicStudioInspector result={organicRes} />}
+          {state.family === "adversarial" && <AdversarialLabInspector result={advLabRes} />}
 
           {state.family === "arm" && (
             <>

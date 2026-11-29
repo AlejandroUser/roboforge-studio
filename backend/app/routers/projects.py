@@ -248,6 +248,180 @@ def generate_simp3d_link_endpoint(req: Simp3DLinkRequest) -> dict[str, Any]:
     }
 
 
+class AdversarialLabRequest(BaseModel):
+    preset_id: str = "valkyrie_x5"
+    material_id: str = "pa12_cf"
+    altitude_m: float = 2500.0
+    wind_gust_kmh: float = 55.0
+    motor_temp_c: float = 65.0
+    extra_payload_g: float = 170.0
+    compliant_tpu_skids: bool = True
+    n_sobol_corners: int = 128
+
+
+_ADV_PRESETS: dict[str, dict[str, Any]] = {
+    "valkyrie_x5": {
+        "kind": "organic",
+        "label": 'Valkyrie-X5 (5" Interceptor)',
+        "params": {"prop_inch": 5.0, "wheelbase_mm": 215.0, "plate_thickness_mm": 5.0, "t_beam_rib_mm": 10.0, "rpm": 24500.0, "priority": "max_thrust", "prop_style": "conventional"},
+    },
+    "whisper_t5": {
+        "kind": "organic",
+        "label": 'Whisper-T5 (5" Toroidal Sigilo)',
+        "params": {"prop_inch": 5.0, "wheelbase_mm": 220.0, "plate_thickness_mm": 4.5, "t_beam_rib_mm": 9.0, "rpm": 21000.0, "priority": "ultra_quiet", "prop_style": "toroidal"},
+    },
+    "condor_lr65": {
+        "kind": "organic",
+        "label": 'Condor-LR6.5 (6.5" Gran Altitud)',
+        "params": {"prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16500.0, "priority": "max_efficiency", "prop_style": "conventional"},
+    },
+    "condor_t65": {
+        "kind": "organic",
+        "label": 'Condor-T6.5 (6.5" Toroidal Híbrido)',
+        "params": {"prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16000.0, "priority": "ultra_quiet", "prop_style": "toroidal"},
+    },
+    "coaxial_x8_cinelifter": {
+        "kind": "hexacopter_x8",
+        "label": 'Coaxial X8 Cinelifter (6.2" 4p · 2 kg)',
+        "params": {"preset_id": "coaxial_x8_cinelifter"},
+    },
+}
+
+
+@router.post("/adversarial-lab/run")
+def run_adversarial_lab(req: AdversarialLabRequest) -> dict[str, Any]:
+    """RoboForge v17.0 — Run full Adversarial Lab (Referee 100, Extreme Gauntlet 5, Sobol 128, Tsai-Wu/Miner, MuJoCo 4.0, OrcaSlicer)."""
+    from ..cad.organic_studio import generate_organic_studio_model
+    from ..physics.competition_referee import (
+        audit_orcaslicer_printability,
+        evaluate_competitor_adversarial,
+        run_extreme_drone_gauntlet,
+        run_sobol_worst_case_audit,
+    )
+    from ..physics.mujoco_drone_sim import run_mujoco_drone_digital_twin
+
+    spec = _ADV_PRESETS.get(req.preset_id, _ADV_PRESETS["valkyrie_x5"])
+    materials = load_materials()
+    printers = load_printers()
+    mat = materials.get(req.material_id) or materials.get("pa12_cf") or next(iter(materials.values()))
+    printer = printers.get("bambu_x1c") or next(iter(printers.values()))
+
+    e_mpa = float(mat.get("youngs_xy_mpa", mat.get("e_mpa", 5200.0)))
+    yield_z = float(mat.get("yield_xy_mpa", mat.get("yield_z_mpa", 68.0))) * 0.65
+    density = float(mat.get("density_g_cm3", 1.18))
+
+    design_hash = "adv_" + hashlib.sha256(
+        json.dumps({"p": req.preset_id, "m": req.material_id}, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:10]
+    out_dir = get_export_dir(design_hash)
+
+    if spec["kind"] == "hexacopter_x8":
+        plugin = get_family_plugin("hexacopter_x8")
+        assert plugin is not None
+        gen = plugin.generate(
+            ProjectGenerateRequest(preset_id="coaxial_x8_cinelifter", material_id=req.material_id, printer_id="bambu_x1c", params={}),
+            mat, printer, out_dir, design_hash,
+        )
+        m = gen.metrics
+        stl_path = out_dir / "part_main_frame.stl"
+        glb_url = getattr(gen, "assembly_glb_url", "") or f"/api/files/{design_hash}/arm_assembly.glb"
+        auw_base = float(m["auw_mass_g"])
+        thrust_arm = float(m["total_thrust_g"]) / 4.0
+        eff = float(m["prop_efficiency_g_per_w"])
+        root_sf = float(m["prop_root_sf"])
+        rpm = 19500.0
+        prop_in = float(m["prop_inch"])
+        wb = 236.0
+        extra_g = 0.0  # X8 already carries 2.0 kg heavy payload in auw_mass_g
+        batt_mah = 6000.0
+        blade_count = 4
+    else:
+        gen_d = generate_organic_studio_model("fpv_drone", spec["params"], mat, printer, out_dir, design_hash)
+        m = gen_d["metrics"]
+        stl_path = out_dir / "organic_fpv_bottom_plate.stl"
+        glb_url = gen_d["glb_url"]
+        auw_base = float(m["auw_mass_g"]) + 180.0
+        thrust_arm = float(m["total_thrust_g"]) / 4.0
+        eff = float(m["prop_efficiency_g_per_w"])
+        root_sf = float(m["prop_root_sf"])
+        rpm = float(spec["params"]["rpm"])
+        prop_in = float(spec["params"]["prop_inch"])
+        wb = float(spec["params"]["wheelbase_mm"])
+        extra_g = float(req.extra_payload_g)
+        batt_mah = 2600.0 if prop_in >= 6.0 else 1300.0
+        blade_count = 3
+
+    power_arm = thrust_arm / max(eff, 0.5)
+    std = evaluate_competitor_adversarial(
+        name=spec["label"],
+        frame_stl=stl_path,
+        auw_g=auw_base,
+        bemt_thrust_per_motor_g=thrust_arm,
+        efficiency_g_per_w=eff,
+        prop_root_sf=root_sf,
+        motor_rpm=rpm,
+        blade_count=blade_count,
+        e_mpa=e_mpa,
+        yield_z_mpa=yield_z,
+        density_g_cm3=density,
+        run_external_tools=True,
+    )
+    ext = run_extreme_drone_gauntlet(
+        name=spec["label"],
+        frame_stl=stl_path,
+        auw_base_g=auw_base,
+        bemt_thrust_per_motor_g=thrust_arm,
+        bemt_power_per_motor_w=power_arm,
+        efficiency_g_per_w=eff,
+        prop_root_sf=root_sf,
+        motor_rpm=rpm,
+        e_mpa=e_mpa,
+        yield_z_mpa=yield_z,
+        density_g_cm3=density,
+        extra_payload_g=extra_g,
+        altitude_m=req.altitude_m,
+        wind_gust_kmh=req.wind_gust_kmh,
+        motor_temp_c=req.motor_temp_c,
+    )
+    sobol = run_sobol_worst_case_audit(
+        name=spec["label"],
+        auw_base_g=auw_base,
+        prop_inch=prop_in,
+        bemt_thrust_per_motor_g=thrust_arm,
+        bemt_power_per_motor_w=power_arm,
+        prop_root_sf=root_sf,
+        motor_rpm=rpm,
+        material_id=req.material_id,
+        yield_z_mpa=yield_z,
+        crash_40g_nominal_stress_mpa=float(ext["details"]["crash_40g_asym_stress_mpa"]) / 1.75,
+        battery_mah=batt_mah,
+        n_corners=max(32, min(256, int(req.n_sobol_corners))),
+    )
+    mj = run_mujoco_drone_digital_twin(
+        name=spec["label"],
+        auw_g=auw_base,
+        wheelbase_mm=wb,
+        prop_inch=prop_in,
+        bemt_thrust_per_motor_g=thrust_arm,
+        wind_gust_kmh=req.wind_gust_kmh,
+        altitude_m=req.altitude_m,
+        compliant_tpu_skids=req.compliant_tpu_skids,
+    )
+    orca = audit_orcaslicer_printability(stl_path, density_g_cm3=density)
+
+    return {
+        "design_hash": design_hash,
+        "preset_id": req.preset_id,
+        "name": spec["label"],
+        "glb_url": glb_url,
+        "standard": std,
+        "extreme": ext,
+        "sobol": sobol,
+        "mujoco": mj,
+        "orcaslicer": orca,
+    }
+
+
 @router.post("/{family}/generate", response_model=ProjectGenerateResponse)
 def generate_project_for_family(
     family: str,

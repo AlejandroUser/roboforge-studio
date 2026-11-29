@@ -1,4 +1,53 @@
-export type FamilyId = "links" | "mounts" | "gears" | "arm" | "projects" | "organic";
+export type FamilyId = "links" | "mounts" | "gears" | "arm" | "projects" | "organic" | "adversarial";
+
+export interface AdversarialLabRequest {
+  preset_id: string;
+  material_id: string;
+  altitude_m: number;
+  wind_gust_kmh: number;
+  motor_temp_c: number;
+  extra_payload_g: number;
+  compliant_tpu_skids: boolean;
+  n_sobol_corners?: number;
+}
+
+export interface AdversarialLabResponse {
+  design_hash: string;
+  preset_id: string;
+  name: string;
+  glb_url: string;
+  standard: {
+    total_score_100: number;
+    modal: { f1_hz: number; status: string };
+    monte_carlo: { pf_structural_pct: number; reliability_beta: number };
+    discovered_failures: string[];
+  };
+  extreme: {
+    extreme_score_100: number;
+    tests_passed: number;
+    breakdown: Record<string, number>;
+    details: Record<string, any>;
+    discovered_failures: string[];
+  };
+  sobol: {
+    survival_rate_pct: number;
+    envelope_extremes: { max_tsai_wu_fi: number; max_miner_damage_100: number; min_flight_time_min: number };
+    worst_case_corner: Record<string, any>;
+    recommendations: string[];
+  };
+  mujoco: {
+    mujoco_score_100: number;
+    scenarios_passed: number;
+    drop_test: { peak_impact_g: number; pass: boolean };
+  };
+  orcaslicer: {
+    orcaslicer_3mf_ok: boolean;
+    filament_mass_g: number;
+    estimated_print_time_min: number;
+    overhang_gt45_pct: number;
+    tsai_wu_xy_aligned: boolean;
+  };
+}
 
 export type OrganicDomainId =
   | "link"

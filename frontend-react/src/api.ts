@@ -198,4 +198,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  runAdversarialLab: (body: import("./types").AdversarialLabRequest) =>
+    reqJson<import("./types").AdversarialLabResponse>("/api/projects/adversarial-lab/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
