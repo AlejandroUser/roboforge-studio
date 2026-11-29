@@ -119,15 +119,26 @@ def _orient_part_flat_on_z0(part: Part | Compound) -> tuple[trimesh.Trimesh, tup
             except OSError:
                 pass
 
+    def _overhang_ratio(m: trimesh.Trimesh) -> float:
+        if len(m.faces) == 0:
+            return 0.0
+        z_lo = float(m.bounds[0][2])
+        mask = (m.face_normals[:, 2] < -0.707) & (m.triangles_center[:, 2] > z_lo + 0.8)
+        return float(m.area_faces[mask].sum()) / max(float(m.area), 1.0)
+
     extents = mesh.extents
     min_axis = int(np.argmin(extents))
-    # Rotate shortest dimension to Z so part prints flat with minimal supports
-    if min_axis == 0:
-        rot = trimesh.transformations.rotation_matrix(math.pi / 2.0, [0.0, 1.0, 0.0])
-        mesh.apply_transform(rot)
-    elif min_axis == 1:
-        rot = trimesh.transformations.rotation_matrix(math.pi / 2.0, [1.0, 0.0, 0.0])
-        mesh.apply_transform(rot)
+    # v18.1 Overhang-aware auto-orientation: preserve upright Z when upright is already support-free (<3% overhang)
+    # and fits standard Z height (<=240 mm) — prevents laying vertical pressure hulls sideways!
+    upright_ovh = _overhang_ratio(mesh)
+    keep_upright = (upright_ovh < 0.03) and (float(extents[2]) <= 240.0)
+    if not keep_upright:
+        if min_axis == 0:
+            rot = trimesh.transformations.rotation_matrix(math.pi / 2.0, [0.0, 1.0, 0.0])
+            mesh.apply_transform(rot)
+        elif min_axis == 1:
+            rot = trimesh.transformations.rotation_matrix(math.pi / 2.0, [1.0, 0.0, 0.0])
+            mesh.apply_transform(rot)
 
     # Align longest XY dimension along X for better shelf bin-packing
     if mesh.extents[1] > mesh.extents[0]:

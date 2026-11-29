@@ -36,8 +36,8 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     altitude_m = 1500.0
     m_alt = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:m|metros)\s*(?:de\s*)?(?:alt|msnm|asl|monta)", low)
     if not m_alt:
-        m_alt = re.search(r"(?:a|altitud|altura)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)\s*m\b", low)
-    if m_alt:
+        m_alt = re.search(r"(?:a|altitud|altura|volar\s+a)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)\s*(?:m|metros)\b", low)
+    if m_alt and not any(k in low for k in ("profund", "bajo el agua", "submarino", "rov")):
         altitude_m = float(m_alt.group(1).replace(",", "."))
 
     depth_m = 0.0
@@ -60,7 +60,7 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     quiet = any(k in low for k in ("silencios", "sigilo", "quiet", "stealth", "toroidal", "bajo ruido", "dba"))
     fast = any(k in low for k in ("rapido", "rápido", "velocidad", "interceptor", "racing", "agil", "ágil", "fast"))
     redundant = any(k in low for k in ("redundan", "coaxial", "x8", "hexa", "seguro", "cinelifter", "pesad"))
-    carbon_hybrid = any(k in low for k in ("tubo", "carbono", "hibrido", "híbrido", "rigidez", "rígido"))
+    carbon_hybrid = any(k in low for k in ("tubo", "tubos de carbono", "hibrido carbono", "híbrido carbono"))
     is_rov = any(k in low for k in ("rov", "submarino", "acuatico", "acuático", "underwater", "océano", "oceano")) or depth_m > 0
     is_quadruped = any(k in low for k in ("cuadrupedo", "cuadrúpedo", "perro", "patas", "caminar", "quadruped", "qdd", "terrestre"))
     is_vtol = any(k in low for k in ("vtol", "ala fija", "tilt", "avion", "avión", "largo alcance", "long range"))
@@ -134,21 +134,22 @@ def solve_mission_prompt(
         rationale = f"Carga pesada/redundancia detectada ({req['payload_g']:.0f} g): seleccionado Coaxial X8 T-Beam 15 mm (8 rotores 6.2\" 4p NSGA-II, redundancia N-1/N-2)."
     else:
         family = "organic_fpv"
+        mission_extra = {"payload_g": req["payload_g"], "altitude_m": req["altitude_m"]}
         if req["quiet"] and req["altitude_m"] >= 2000.0:
             preset_id = "condor_t65"
-            params = {"prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = f"Misión sigilosa en alta montaña ({req['altitude_m']:.0f} m): seleccionado Condor-T6.5 (6.5\" Toroidal + T-Beam + patines TPU-95A)."
         elif req["quiet"]:
             preset_id = "whisper_t5"
-            params = {"prop_inch": 5.0, "wheelbase_mm": 220.0, "plate_thickness_mm": 4.5, "t_beam_rib_mm": 9.0, "rpm": 21000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 220.0, "plate_thickness_mm": 4.5, "t_beam_rib_mm": 9.0, "rpm": 21000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = "Prioridad de sigilo acústico: seleccionado Whisper-T5 (5\" Toroidal ~66 dBA + patines TPU-95A)."
         elif req["altitude_m"] >= 2000.0 or req["endurance_min"] >= 20.0:
             preset_id = "condor_lr65"
-            params = {"prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16500.0, "priority": "max_efficiency", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16500.0, "priority": "max_efficiency", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = f"Misión de alta eficiencia / altitud ({req['altitude_m']:.0f} m): seleccionado Condor-LR6.5 (6.5\" gran disco + T-Beam)."
         else:
             preset_id = "valkyrie_x5"
-            params = {"prop_inch": 5.0, "wheelbase_mm": 215.0, "plate_thickness_mm": 5.0, "t_beam_rib_mm": 10.0, "rpm": 24500.0, "priority": "max_thrust", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 215.0, "plate_thickness_mm": 5.0, "t_beam_rib_mm": 10.0, "rpm": 24500.0, "priority": "max_thrust", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = "Misión ágil de alta velocidad: seleccionado Valkyrie-X5 (5\" Interceptor T-Beam + patines TPU-95A)."
 
     iteration_log.append(f"Iteración 1: {rationale} (Material inicial: {mat.get('name', mat_id)}).")
@@ -193,11 +194,12 @@ def solve_mission_prompt(
         )
         name = gen.name
         glb_url = getattr(gen, "assembly_glb_url", "") or f"/api/files/{design_hash}/arm_assembly.glb"
+        gfiles = getattr(gen, "files", {}) or {}
         downloads = {
             "glb": glb_url,
-            "threemf": getattr(gen, "threemf_url", "") or "",
-            "dxf": getattr(gen, "dxf_url", "") or "",
-            "zip": getattr(gen, "zip_url", "") or "",
+            "threemf": gfiles.get("build_plate_1_3mf") or gfiles.get("threemf") or next((v for k, v in gfiles.items() if "3mf" in k), ""),
+            "dxf": gfiles.get("dxf") or next((v for k, v in gfiles.items() if "dxf" in k), ""),
+            "zip": gfiles.get("print_pack_zip") or next((v for k, v in gfiles.items() if "zip" in k), ""),
         }
         metrics = gen.metrics
         dfm_status = gen.dfm_audit.status if gen.dfm_audit else "pass"

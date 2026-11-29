@@ -112,7 +112,7 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             extrude(bot_sk.sketch.faces()[0], amount=cap_t)
             extrude(tube_sk.sketch.faces()[0], amount=hull_l - cap_t, mode=Mode.ADD)
             extrude(flg_sk.sketch.faces()[0], amount=12.0, mode=Mode.ADD)
-        # Add 35-deg self-supporting transition cone beneath top bolted flange -> 0.0% overhangs!
+        # 35-deg self-supporting transition cone beneath top bolted flange -> 0.0% overhangs!
         cone_h = (flange_r - r_out) * 1.45
         taper_ring = Location((0.0, 0.0, hull_l - 12.0 - cone_h * 0.5)) * (
             Cone(bottom_radius=r_out, top_radius=flange_r, height=cone_h)
@@ -120,7 +120,23 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
         )
         pressure_hull_print = hull_bp.part + taper_ring
 
-        # 2. Separate Printable 12 mm Bolted Endcap Lid (flat bottom z=0, 0% overhangs, O-ring groove + 8xM4)
+        # F-04 (v18.1): 3 REAL 3D self-supporting internal stiffening rings matching L_bay = L/3 buckling physics!
+        ring_depth = 3.8
+        ring_r_inner = max(12.0, r_in - ring_depth)
+        for z_frac in (0.28, 0.52, 0.74):
+            zr = cap_t + (hull_l - cap_t - 24.0) * z_frac
+            # Lower 45-deg self-supporting bevel + 4 mm straight stiffening rib
+            ring_bevel = Location((0.0, 0.0, zr - 2.0)) * (
+                Cylinder(radius=r_in + 0.5, height=4.2)
+                - Cone(bottom_radius=r_in, top_radius=ring_r_inner, height=4.2)
+            )
+            ring_band = Location((0.0, 0.0, zr + 2.0)) * (
+                Cylinder(radius=r_in + 0.5, height=4.0)
+                - Cylinder(radius=ring_r_inner, height=4.4)
+            )
+            pressure_hull_print = pressure_hull_print + ring_bevel + ring_band
+
+        # F-03 (v18.1): Separate Printable 12 mm Bolted Endcap Lid with REAL 3D O-ring groove (0% overhangs!)
         with BuildSketch(Plane.XY) as lid_sk:
             Circle(radius=flange_r)
             pcd_r = r_out + 6.0
@@ -130,7 +146,13 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
                     Circle(radius=2.22, mode=Mode.SUBTRACT)
         with BuildPart() as lid_bp:
             extrude(lid_sk.sketch.faces()[0], amount=cap_t)
-        hull_lid_print = lid_bp.part
+        # Cut real axial O-ring gland groove (width 3.2 mm, depth 2.2 mm) into top sealing face (z = 9.8..12.0)
+        oring_r_mid = r_out - hull_t * 0.45
+        oring_groove = Location((0.0, 0.0, cap_t - 1.1)) * (
+            Cylinder(radius=oring_r_mid + 1.6, height=2.4)
+            - Cylinder(radius=oring_r_mid - 1.6, height=2.6)
+        )
+        hull_lid_print = lid_bp.part - oring_groove
 
         # 3. Flat-Bottomed Hydro Frame (single-layer Z = 16 mm -> 0% overhangs, zero hull intersection!)
         frame_w = hull_od + 110.0

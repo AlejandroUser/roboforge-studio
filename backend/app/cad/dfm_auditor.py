@@ -62,6 +62,7 @@ def audit_assembly_dfm(
     inverted_normals: list[str] = []
     multi_body: list[str] = []
     oversized: list[str] = []
+    heavy_overhangs: list[str] = []
     usable_x = max(20.0, bed_x - 2.0 * margin)
     usable_y = max(20.0, bed_y - 2.0 * margin)
     usable_z = max(20.0, bed_z - 4.0)
@@ -81,6 +82,14 @@ def audit_assembly_dfm(
         bodies = mesh.split(only_watertight=False)
         if len(bodies) != 1:
             multi_body.append(f"{name} ({len(bodies)} cuerpos)")
+
+        # F-08 (v18.1): Check >45-deg overhangs on non-propeller structural parts
+        if "prop" not in name.lower() and "thruster" not in name.lower() and len(mesh.faces) > 0:
+            z_lo = float(mesh.bounds[0][2])
+            ov_mask = (mesh.face_normals[:, 2] < -0.707) & (mesh.triangles_center[:, 2] > z_lo + 0.8)
+            ov_pct = 100.0 * float(mesh.area_faces[ov_mask].sum()) / max(float(mesh.area), 1.0)
+            if ov_pct > 12.0:
+                heavy_overhangs.append(f"{name} ({ov_pct:.1f}%)")
 
         # Orient shortest axis to Z for flat print bed check (consistent with 2*margin bin-packer)
         dims = sorted([float(x) for x in mesh.extents])
@@ -281,6 +290,26 @@ def audit_assembly_dfm(
                 label="Paridad Piezas Impresas ↔ BOM",
                 status="warn",
                 detail=f"{n_printed} piezas STL exportadas pero solo {n_bom} entradas impresas en el BOM.",
+            )
+        )
+
+    # 6. F-08 (v18.1): Structural >45-deg overhang check (support-free FDM audit)
+    if heavy_overhangs:
+        checks.append(
+            DFMCheckItem(
+                id="overhangs_45",
+                label="Voladizos >45° (Sin Soportes)",
+                status="warn",
+                detail=f"Voladizos >12% detectados en: {', '.join(heavy_overhangs)}.",
+            )
+        )
+    else:
+        checks.append(
+            DFMCheckItem(
+                id="overhangs_45",
+                label="Voladizos >45° (Sin Soportes)",
+                status="pass",
+                detail="Todas las piezas estructurales presentan <12% de voladizos >45° (listas sin soportes).",
             )
         )
 

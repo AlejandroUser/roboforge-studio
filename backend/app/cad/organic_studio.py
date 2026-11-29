@@ -769,6 +769,10 @@ def _gen_organic_fpv_drone(
     t_beam_rib_w = max(8.5, arm_w * 0.56)
     hybrid_carbon_tube = bool(params.get("hybrid_carbon_tube", False))
     tube_od_mm = float(params.get("carbon_tube_od_mm", 8.0)) + 0.22  # v14.8 +0.22mm FDM clearance
+    if hybrid_carbon_tube:
+        # Ensure >= 1.8 mm solid wall around Ø8.22mm carbon-tube socket (zero thin 0.39 mm walls!)
+        t_beam_rib_w = max(t_beam_rib_w, tube_od_mm + 3.6)
+        t_beam_rib_h = max(t_beam_rib_h, tube_od_mm + 3.2)
 
     dxf_circles: list[tuple[float, float, float]] = []
     motor_centers: list[tuple[float, float]] = []
@@ -898,8 +902,11 @@ def _gen_organic_fpv_drone(
 
     frame_mass_g = round((bottom_plate.volume + top_plate.volume) / 1000.0 * density, 1)
     props_mass_g = round(4.0 * (prop_ccw.volume / 1000.0) * density, 1)
-    auw_g = round(frame_mass_g + props_mass_g + (165.0 if prop_in < 4.5 else 410.0), 1)
-    total_thrust_g = round(4.0 * float(chosen.metrics["thrust_g"]), 1)
+    mission_payload_g = max(0.0, float(params.get("payload_g", 0.0)))
+    mission_alt_m = max(0.0, float(params.get("altitude_m", 0.0)))
+    rho_ratio = ((1.0 - 2.25577e-5 * mission_alt_m) ** 4.25588) if mission_alt_m > 0.0 else 1.0
+    auw_g = round(frame_mass_g + props_mass_g + (165.0 if prop_in < 4.5 else 410.0) + mission_payload_g, 1)
+    total_thrust_g = round(4.0 * float(chosen.metrics["thrust_g"]) * rho_ratio, 1)
     twr = round(total_thrust_g / max(auw_g, 1.0), 2)
 
     # v15.5: Live MuJoCo 4.0 Digital Twin (Gust + Cutout + 1.5m Drop-Test) & Coupled ECM Flight Time
@@ -911,6 +918,7 @@ def _gen_organic_fpv_drone(
         motor_rpm_nom=rpm,
         arm_width_mm=arm_w,
         battery_mah=2600.0 if prop_in >= 6.5 else 1300.0,
+        altitude_m=mission_alt_m,
         material_id=mat_id,
     )
     mj_sim = run_mujoco_drone_digital_twin(
