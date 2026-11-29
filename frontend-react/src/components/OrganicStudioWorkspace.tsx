@@ -54,8 +54,8 @@ const METRIC_LABELS: Record<string, string> = {
 const CHAMPION_DRONE_PRESETS = [
   { id: "valkyrie_x5", label: "⚡ Valkyrie-X5", sub: '5" 238 km/h', propInch: 5.0, wheelbaseMm: 215, plateT: 5.0, rpm: 24500, priority: "max_thrust", propStyle: "conventional", tBeamRib: 10.0 },
   { id: "whisper_t5", label: "🤫 Whisper-T5", sub: '5" Toroidal 65dBA', propInch: 5.0, wheelbaseMm: 220, plateT: 4.5, rpm: 21000, priority: "ultra_quiet", propStyle: "toroidal", tBeamRib: 9.0 },
-  { id: "condor_lr7", label: "🦅 Condor-LR7", sub: '7" Altitud 98/100', propInch: 7.0, wheelbaseMm: 248, plateT: 5.5, rpm: 15500, priority: "max_efficiency", propStyle: "conventional", tBeamRib: 10.5 },
-  { id: "condor_t7", label: "🌀 Condor-T7", sub: '7" Toroidal Híbrido', propInch: 7.0, wheelbaseMm: 248, plateT: 5.5, rpm: 15000, priority: "ultra_quiet", propStyle: "toroidal", tBeamRib: 10.5 },
+  { id: "condor_lr7", label: "🦅 Condor-LR6.5", sub: '6.5" Altitud (+10mm)', propInch: 6.5, wheelbaseMm: 248, plateT: 5.5, rpm: 16500, priority: "max_efficiency", propStyle: "conventional", tBeamRib: 10.5 },
+  { id: "condor_t7", label: "🌀 Condor-T6.5", sub: '6.5" Toroidal (+10mm)', propInch: 6.5, wheelbaseMm: 248, plateT: 5.5, rpm: 16000, priority: "ultra_quiet", propStyle: "toroidal", tBeamRib: 10.5 },
 ];
 
 interface OrganicSidebarProps {

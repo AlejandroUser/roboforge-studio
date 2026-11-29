@@ -711,6 +711,12 @@ def _gen_organic_fpv_drone(
     t0 = time.perf_counter()
     prop_in = max(3.0, min(7.0, float(params.get("prop_inch", 5.0))))
     wheelbase = max(140.0, min(250.0, float(params.get("wheelbase_mm", 215.0 if prop_in >= 5.0 else 148.0))))
+    # v16.6 Prop-tip geometric clearance guardrail (True-X adjacent spacing = wheelbase / sqrt(2))
+    adj_spacing_mm = wheelbase / math.sqrt(2.0)
+    max_safe_prop_in = (adj_spacing_mm - 6.0) / 25.4
+    if prop_in > max_safe_prop_in:
+        prop_in = round(max(3.0, max_safe_prop_in), 2)
+    prop_tip_clearance_mm = round(adj_spacing_mm - prop_in * 25.4, 2)
     default_plate_t = 5.0 if prop_in >= 5.0 else 3.5  # Anti-resonance modal clearance >25% above 22k RPM (367 Hz)
     plate_t = max(2.5, min(6.5, float(params.get("plate_thickness_mm", default_plate_t))))
     rpm = max(12000.0, min(28000.0, float(params.get("rpm", 20000.0))))
@@ -949,6 +955,7 @@ def _gen_organic_fpv_drone(
             "prop_efficiency_g_per_w": chosen.metrics["efficiency_g_per_w"],
             "prop_noise_dba": chosen.metrics["estimated_noise_dba"],
             "prop_root_sf": chosen.metrics["root_safety_factor"],
+            "prop_tip_clearance_mm": prop_tip_clearance_mm,
             "flight_time_min": mp_sim["flight_time_min"],
             "mujoco_score_100": mj_sim.get("mujoco_score_100", 0.0),
             "mujoco_drop_g": mj_sim.get("drop_test", {}).get("peak_impact_g", 0.0),
