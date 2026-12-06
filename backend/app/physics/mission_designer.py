@@ -62,14 +62,28 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     redundant = any(k in low for k in ("redundan", "coaxial", "x8", "hexa", "seguro", "cinelifter", "pesad"))
     carbon_hybrid = any(k in low for k in ("tubo", "tubos de carbono", "hibrido carbono", "híbrido carbono"))
     is_rov = any(k in low for k in ("rov", "submarino", "acuatico", "acuático", "underwater", "océano", "oceano")) or depth_m > 0
-    is_quadruped = any(k in low for k in ("cuadrupedo", "cuadrúpedo", "perro", "patas", "caminar", "quadruped", "qdd", "terrestre"))
+    is_actuator = any(k in low for k in ("actuador", "reductor", "planetario", "actuator", "gearbox", "engranaje"))
+    is_gripper = any(k in low for k in ("garra", "pinza", "efector", "gripper", "agarrar", "mano rob"))
+    is_rover = any(k in low for k in ("rover", "marte", "mars", "urc", "6wd", "rocker", "mecanum", "ruedas"))
+    is_gimbal = any(k in low for k in ("gimbal", "estabilizador", "cardan", "cardán"))
+    is_propeller = any(k in low for k in ("solo helice", "solo hélice", "diseña una hélice", "disena una helice", "propeller only"))
+    is_quadruped = any(k in low for k in ("cuadrupedo", "cuadrúpedo", "perro", "patas", "caminar", "quadruped", "qdd")) and not is_actuator
     is_vtol = any(k in low for k in ("vtol", "ala fija", "tilt", "avion", "avión", "largo alcance", "long range"))
+    is_flexible = any(k in low for k in ("flexible", "compliant", "tpu", "blando", "monobloque"))
+    wants_lighter = any(k in low for k in ("liger", "livian", "menos peso", "lighter"))
+    wants_stronger = any(k in low for k in ("fuerte", "refuerz", "heavy", "mas par", "más par", "30 nm", "31 nm", "stronger"))
 
     material_id = "pa12_cf"
+    material_explicit = False
     if "petg" in low:
         material_id = "petg_cf"
+        material_explicit = True
     elif "pla" in low:
         material_id = "pla_cf"
+        material_explicit = True
+    elif "pa12" in low or "nylon" in low:
+        material_id = "pa12_cf"
+        material_explicit = True
 
     return {
         "raw_prompt": text,
@@ -83,9 +97,18 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
         "redundant": redundant,
         "carbon_hybrid": carbon_hybrid,
         "is_rov": is_rov,
+        "is_actuator": is_actuator,
+        "is_gripper": is_gripper,
+        "is_rover": is_rover,
+        "is_gimbal": is_gimbal,
+        "is_propeller": is_propeller,
         "is_quadruped": is_quadruped,
         "is_vtol": is_vtol,
+        "is_flexible": is_flexible,
+        "wants_lighter": wants_lighter,
+        "wants_stronger": wants_stronger,
         "material_id": material_id,
+        "material_explicit": material_explicit,
     }
 
 
@@ -96,28 +119,77 @@ def solve_mission_prompt(
     printers: dict[str, Any],
     export_root: Path,
     printer_id: str = "bambu_x1c",
+    previous_design: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Select optimal RoboForge family, generate 3D CAD, audit & auto-correct in closed loop."""
+    """RoboForge v24.0 — Multi-turn 10-family Prompt-to-Robot autonomous closed-loop designer."""
     req = parse_mission_prompt(prompt)
     printer = printers.get(printer_id) or printers.get("bambu_x1c") or next(iter(printers.values()))
     mat_id = req["material_id"]
-    mat = materials.get(mat_id) or materials.get("pa12_cf") or next(iter(materials.values()))
-
     iteration_log: list[str] = []
 
-    # 1. Select optimal family & initial parameters from parsed physics requirements
-    if req["is_rov"]:
+    has_explicit_domain = any(
+        req[k] for k in ("is_rov", "is_actuator", "is_gripper", "is_rover", "is_gimbal", "is_propeller", "is_quadruped", "is_vtol")
+    )
+
+    # 0. Multi-turn conversational refinement over previous_design when no brand-new domain is requested
+    if previous_design and not has_explicit_domain:
+        family = str(previous_design.get("selected_family", "organic_fpv"))
+        preset_id = str(previous_design.get("selected_preset", "valkyrie_x5"))
+        params: dict[str, Any] = dict(previous_design.get("params") or {})
+        if not req["material_explicit"]:
+            mat_id = str(previous_design.get("material_id", mat_id))
+        if req["wants_stronger"]:
+            if family == "actuator_qdd":
+                preset_id = "qdd_heavy_12to1"
+                params["gear_ratio"] = 12.0
+            elif family == "quadruped_qdd":
+                params["gear_ratio"] = 12.0
+            elif family == "rover_4wd":
+                preset_id = "urc_mars_6wd"
+        if req["is_flexible"] and family == "robotic_gripper":
+            preset_id = "gripper_compliant_tpu"
+        if req["quiet"] and family in ("vtol_tiltrotor", "organic_fpv"):
+            params["prop_style"] = "toroidal"
+        if req["wants_lighter"] and family == "organic_fpv":
+            params["plate_thickness_mm"] = max(3.5, float(params.get("plate_thickness_mm", 5.0)) - 0.8)
+        rationale = f"Refinamiento multi-turno sobre `{family}/{preset_id}` aplicando: '{req['raw_prompt']}'."
+    elif req["is_actuator"]:
+        family = "actuator_qdd"
+        preset_id = "qdd_heavy_12to1" if (req["wants_stronger"] or req["payload_g"] >= 2000.0) else "qdd_planetary_9to1"
+        params = {}
+        rationale = f"Misión de actuador/reductor detectada: seleccionado Actuador Planetario QDD (`{preset_id}`) con dientes involuta y carcasa aleteada."
+    elif req["is_gripper"]:
+        family = "robotic_gripper"
+        preset_id = "gripper_compliant_tpu" if req["is_flexible"] else "gripper_parallel_iso"
+        params = {}
+        rationale = f"Misión de manipulación detectada: seleccionada Garra Robótica (`{preset_id}`) con brida ISO 9409-1-50-4-M6."
+    elif req["is_rover"]:
+        family = "rover_4wd"
+        preset_id = "urc_mars_6wd" if (req["wants_stronger"] or "urc" in req["raw_prompt"].lower() or "6wd" in req["raw_prompt"].lower() or "marte" in req["raw_prompt"].lower()) else "explorer_lidar"
+        params = {}
+        rationale = f"Misión rover terrestre detectada: seleccionado `{preset_id}` (tracción 6WD Rocker-Bogie modular o SLAM LiDAR)."
+    elif req["is_gimbal"]:
+        family = "camera_gimbal"
+        preset_id = "gimbal_3axis_gopro"
+        params = {}
+        rationale = "Misión de estabilización de cámara detectada: seleccionado Gimbal 3-Ejes GoPro."
+    elif req["is_propeller"]:
+        family = "propeller"
+        preset_id = "cinewhoop_3020_quad" if req["quiet"] else "fpv_5043_tri"
+        params = {}
+        rationale = f"Diseño aerodinámico de hélice detectado: seleccionado `{preset_id}` (NeuralFoil BEMT + NSGA-II)."
+    elif req["is_rov"]:
         family = "underwater_rov"
         preset_id = "rov_explorer_100m"
         depth = max(20.0, req["depth_m"] or 100.0)
-        params: dict[str, Any] = {"target_depth_m": depth, "syntactic_foam_cm3": 1050.0}
-        rationale = f"Misión acuática detectada ({depth:.0f} m): seleccionado ROV Submarino con casco anillado abierto (colapso >1,700 m) y 6 propulsores toroidales (4H+2V)."
+        params = {"target_depth_m": depth, "syntactic_foam_cm3": 1050.0}
+        rationale = f"Misión acuática detectada ({depth:.0f} m): seleccionado ROV Submarino con casco anillado chaflanado + placa térmica Al6061-T6 y 6 propulsores 3.5\"."
     elif req["is_quadruped"]:
         family = "quadruped_qdd"
         preset_id = "qdd_mini_cheetah"
-        pay_kg = max(0.5, min(6.0, req["payload_g"] / 1000.0 if req["payload_g"] >= 500 else 2.5))
-        params = {"payload_kg": pay_kg, "gear_ratio": 9.0}
-        rationale = f"Misión terrestre articulada ({pay_kg:.1f} kg carga): seleccionado Cuadrúpedo QDD 9:1 (21.5 N·m) con torso hueco nervado y patas I-Beam XY."
+        pay_kg = max(0.5, min(4.0, req["payload_g"] / 1000.0 if req["payload_g"] >= 500 else 1.5))
+        params = {"payload_kg": pay_kg, "gear_ratio": 12.0}
+        rationale = f"Misión terrestre articulada ({pay_kg:.1f} kg carga): seleccionado Cuadrúpedo QDD 12:1 (31.2 N·m) con torso modular 360 mm y patas I-Beam 28×16 mm."
     elif req["is_vtol"] or req["range_km"] >= 25.0 or req["endurance_min"] >= 45.0:
         family = "vtol_tiltrotor"
         preset_id = "vtol_stealth_1300" if req["quiet"] else "vtol_scout_1100"
@@ -126,7 +198,7 @@ def solve_mission_prompt(
             "altitude_m": max(0.0, min(3500.0, req["altitude_m"])),
             "prop_style": "toroidal" if req["quiet"] else "conventional",
         }
-        rationale = f"Misión de gran alcance/autonomía ({req['range_km'] or 80:.0f} km / {req['endurance_min'] or 90:.0f} min): seleccionado VTOL Tilt-Rotor Híbrido con transición a ala fija (7× autonomía) y hélices NSGA-II."
+        rationale = f"Misión de gran alcance/autonomía ({req['range_km'] or 80:.0f} km / {req['endurance_min'] or 90:.0f} min): seleccionado VTOL Tilt-Rotor Híbrido con ala hueca NACA 4412 + cola NACA 0009."
     elif req["payload_g"] >= 1000.0 or req["redundant"]:
         family = "hexacopter_x8"
         preset_id = "coaxial_x8_cinelifter"
@@ -137,22 +209,23 @@ def solve_mission_prompt(
         mission_extra = {"payload_g": req["payload_g"], "altitude_m": req["altitude_m"]}
         if req["quiet"] and req["altitude_m"] >= 2000.0:
             preset_id = "condor_t65"
-            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 11.5, "rpm": 16000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = f"Misión sigilosa en alta montaña ({req['altitude_m']:.0f} m): seleccionado Condor-T6.5 (6.5\" Toroidal + T-Beam + patines TPU-95A)."
         elif req["quiet"]:
             preset_id = "whisper_t5"
-            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 220.0, "plate_thickness_mm": 4.5, "t_beam_rib_mm": 9.0, "rpm": 21000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 220.0, "plate_thickness_mm": 4.5, "t_beam_rib_mm": 11.5, "rpm": 21000.0, "priority": "ultra_quiet", "prop_style": "toroidal", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = "Prioridad de sigilo acústico: seleccionado Whisper-T5 (5\" Toroidal ~66 dBA + patines TPU-95A)."
         elif req["altitude_m"] >= 2000.0 or req["endurance_min"] >= 20.0:
             preset_id = "condor_lr65"
-            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 10.5, "rpm": 16500.0, "priority": "max_efficiency", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 6.5, "wheelbase_mm": 248.0, "plate_thickness_mm": 5.5, "t_beam_rib_mm": 11.5, "rpm": 16500.0, "priority": "max_efficiency", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = f"Misión de alta eficiencia / altitud ({req['altitude_m']:.0f} m): seleccionado Condor-LR6.5 (6.5\" gran disco + T-Beam)."
         else:
             preset_id = "valkyrie_x5"
-            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 215.0, "plate_thickness_mm": 5.0, "t_beam_rib_mm": 10.0, "rpm": 24500.0, "priority": "max_thrust", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
+            params = {**mission_extra, "prop_inch": 5.0, "wheelbase_mm": 215.0, "plate_thickness_mm": 5.0, "t_beam_rib_mm": 11.5, "rpm": 24500.0, "priority": "max_thrust", "prop_style": "conventional", "hybrid_carbon_tube": req["carbon_hybrid"]}
             rationale = "Misión ágil de alta velocidad: seleccionado Valkyrie-X5 (5\" Interceptor T-Beam + patines TPU-95A)."
 
-    iteration_log.append(f"Iteración 1: {rationale} (Material inicial: {mat.get('name', mat_id)}).")
+    mat = materials.get(mat_id) or materials.get("pa12_cf") or next(iter(materials.values()))
+    iteration_log.append(f"Iteración 1: {rationale} (Material: {mat.get('name', mat_id)}).")
 
     # 2. Closed-loop auto-correction (up to 2 iterations)
     # Auto-upgrade thermal material if high altitude/heat or heavy load on low-HDT polymer

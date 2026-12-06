@@ -4,24 +4,28 @@ import type { MissionDesignerResponse } from "../types";
 
 const EXAMPLE_MISSIONS = [
   {
-    label: "🤫 Dron sigilo 3,000 m",
-    prompt: "Dron silencioso con hélices toroidales para volar a 3000 metros con 350g de cámara y chasis rígido en PETG",
+    label: "⚙️ Actuador QDD 31 N·m",
+    prompt: "Actuador planetario QDD heavy-duty de alto par 31 Nm en PA12-CF para cuadrúpedo",
   },
   {
-    label: "🛸 Carga pesada 2 kg X8",
-    prompt: "Dron de carga pesada para 2 kg con redundancia de motores y alta seguridad en PA12-CF",
+    label: "🦾 Garra Robótica ISO",
+    prompt: "Garra robótica paralela con brida ISO 50 mm en PA12-CF para brazo manipulador",
+  },
+  {
+    label: "🚗 Rover URC 6WD",
+    prompt: "Rover URC 6WD Rocker-Bogie para Marte y arena con pendiente extrema",
   },
   {
     label: "✈️ VTOL 85 km sigilo",
     prompt: "Aeronave VTOL silenciosa de largo alcance de 85 km y 90 minutos de autonomía a 2500 m",
   },
   {
-    label: "🤖 Cuadrúpedo 2.5 kg",
-    prompt: "Robot cuadrúpedo terrestre con patas articuladas para cargar 2.5 kg",
-  },
-  {
     label: "🌊 ROV Submarino 100 m",
     prompt: "ROV submarino para exploración a 100 metros de profundidad con propulsores toroidales",
+  },
+  {
+    label: "🤫 Dron sigilo 3,000 m",
+    prompt: "Dron silencioso con hélices toroidales para volar a 3000 metros con 350g de cámara",
   },
 ];
 
@@ -45,14 +49,22 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
 
   if (!open) return null;
 
-  const handleSolve = async (overridePrompt?: string) => {
+  const handleSolve = async (overridePrompt?: string, refineCurrent = false) => {
     const p = (overridePrompt ?? prompt).trim();
     if (!p) return;
     setBusy(true);
     setError(null);
-    onStatus?.("🧠 Prompt-to-Robot analizando misión y diseñando en bucle cerrado...");
+    onStatus?.(
+      refineCurrent
+        ? "🧠 Prompt-to-Robot refinando diseño actual (multi-turno)..."
+        : "🧠 Prompt-to-Robot analizando misión en 10 familias y diseñando en bucle cerrado..."
+    );
     try {
-      const res = await api.solveMissionDesigner({ prompt: p, printer_id: "bambu_x1c" });
+      const res = await api.solveMissionDesigner({
+        prompt: p,
+        printer_id: "bambu_x1c",
+        previous_design: refineCurrent && result ? result : undefined,
+      });
       setResult(res);
       onSolved(res);
       onStatus?.(`🧠 ${res.name} diseñado y verificado (DFM ${res.dfm_status.toUpperCase()}).`);
@@ -96,9 +108,9 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
           <div>
-            <strong style={{ fontSize: 16 }}>🧠 Prompt-to-Robot · Diseñador Autónomo v18.0</strong>
+            <strong style={{ fontSize: 16 }}>🧠 Prompt-to-Robot · Multi-Turno v24.0</strong>
             <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-              100% offline · Elige familia óptima entre las 8 certificadas, genera CAD 3D y auto-corrige en bucle cerrado
+              100% offline · 10 familias certificadas + refinamiento iterativo multi-turno en bucle cerrado
             </div>
           </div>
           <button type="button" className="btn-tool" onClick={onClose}>✕</button>
@@ -142,10 +154,21 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
             className="btn-primary"
             disabled={busy}
             style={{ flex: 1, padding: "10px 14px", fontWeight: 700 }}
-            onClick={() => handleSolve()}
+            onClick={() => handleSolve(undefined, false)}
           >
             {busy ? "🧠 Diseñando CAD 3D + Auditando Física..." : "🧠 Diseñar Robot / Dron Autónomamente"}
           </button>
+          {result && (
+            <button
+              type="button"
+              className="btn-tool"
+              disabled={busy}
+              style={{ padding: "10px 12px", fontWeight: 600 }}
+              onClick={() => handleSolve(undefined, true)}
+            >
+              🔄 Refinar Actual
+            </button>
+          )}
           {result && (
             <button type="button" className="btn-tool" onClick={onClose}>
               Ver en Visor 3D →

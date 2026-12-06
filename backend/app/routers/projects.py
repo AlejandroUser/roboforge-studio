@@ -439,11 +439,12 @@ def run_adversarial_lab(req: AdversarialLabRequest) -> dict[str, Any]:
 class MissionDesignerRequest(BaseModel):
     prompt: str
     printer_id: str = "bambu_x1c"
+    previous_design: dict[str, Any] | None = None
 
 
 @router.post("/mission-designer/solve")
 def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
-    """RoboForge v18.0 — 100% Offline Prompt-to-Robot Autonomous Mission Designer."""
+    """RoboForge v24.0 — 100% Offline Multi-Turn 10-Family Prompt-to-Robot Autonomous Mission Designer."""
     from ..physics.mission_designer import solve_mission_prompt
 
     materials = load_materials()
@@ -455,6 +456,40 @@ def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
         printers=printers,
         export_root=export_root,
         printer_id=req.printer_id,
+        previous_design=req.previous_design,
+    )
+
+
+class SimpCalculixRequest(BaseModel):
+    length_mm: float = 180.0
+    payload_kg: float = 2.5
+    volume_fraction: float = 0.36
+    target_sf_z: float = 2.0
+    material_id: str = "pa12_cf"
+
+
+@router.post("/simp-calculix/verify")
+def run_simp_calculix_endpoint(req: SimpCalculixRequest) -> dict[str, Any]:
+    """RoboForge v24.0 — Closed-loop SIMP 3D Topology Optimization -> CalculiX 2.22 FEA auto-reinforcement."""
+    from ..physics.simp_calculix_loop import run_simp_calculix_closed_loop
+
+    materials = load_materials()
+    printers = load_printers()
+    mat = materials.get(req.material_id) or materials.get("pa12_cf") or next(iter(materials.values()))
+    prt = printers.get("bambu_x1c") or next(iter(printers.values()))
+    key = hashlib.sha256(
+        f"v24_simp_ccx|{req.length_mm}|{req.payload_kg}|{req.volume_fraction}|{req.target_sf_z}|{req.material_id}".encode("utf-8")
+    ).hexdigest()[:16]
+    out_dir = get_export_dir(key)
+    return run_simp_calculix_closed_loop(
+        length_mm=req.length_mm,
+        payload_kg=req.payload_kg,
+        volume_fraction=req.volume_fraction,
+        target_sf_z=req.target_sf_z,
+        material=mat,
+        printer=prt,
+        out_dir=out_dir,
+        design_hash=key,
     )
 
 
