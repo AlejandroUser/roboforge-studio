@@ -268,4 +268,21 @@ export const api = {
     }>("/api/projects/open-source-duels/run", {
       method: "POST",
     }),
+
+  runSlicerEstimate: (design_hash: string, material_id = "pa12_cf") =>
+    reqJson<{
+      design_hash: string;
+      parts_counted: number;
+      primary_stl: string;
+      orcaslicer_available: boolean;
+      orcaslicer_pass: boolean;
+      overhang_pct: number;
+      est_filament_g: number;
+      est_print_time_min: number;
+      est_filament_cost_usd: number;
+      notes: string[];
+    }>("/api/projects/slicer-estimate/run", {
+      method: "POST",
+      body: JSON.stringify({ design_hash, material_id }),
+    }),
 };

@@ -208,7 +208,9 @@ def package_project_exports(
     )
     metrics = {**metrics, "design_quality_score": compute_design_quality_score(dfm_audit)}
 
-    # 4. BOM CSV + v22.0 Automatic Engineering Dossier (ENGINEERING_REPORT.md) + Master Project ZIP
+    # 4. BOM CSV + v22.0 ENGINEERING_REPORT.md + v23.0 Universal Digital Twin (URDF + MuJoCo MJCF) + Master ZIP
+    from ..cad.digital_twin_export import export_urdf_and_mjcf
+
     bom_csv_path = _write_project_bom_csv(bom, output_dir / "project_bom.csv")
     total_cost = round(sum(b.total_cost_usd for b in bom), 2)
     report_md_path = _write_engineering_report_md(
@@ -225,9 +227,24 @@ def package_project_exports(
         notes=notes or [],
         out_path=output_dir / "ENGINEERING_REPORT.md",
     )
+    all_ext = [tuple(m.extents) for m in placed_meshes.values()] if placed_meshes else [(200.0, 200.0, 100.0)]
+    asm_ext = (
+        max(e[0] for e in all_ext),
+        max(e[1] for e in all_ext),
+        max(e[2] for e in all_ext),
+    )
+    urdf_path, mjcf_path = export_urdf_and_mjcf(
+        family_id=family_id,
+        preset_id=preset_id,
+        robot_name=name,
+        metrics=metrics,
+        extents_mm=asm_ext,
+        output_dir=output_dir,
+        stl_filename=stl_path.name,
+    )
     master_zip_path = output_dir / "project_manufacturing_pack.zip"
     with zipfile.ZipFile(master_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for p in (glb_path, step_path, stl_path, bom_csv_path, report_md_path):
+        for p in (glb_path, step_path, stl_path, bom_csv_path, report_md_path, urdf_path, mjcf_path):
             if p.exists():
                 zf.write(p, arcname=p.name)
         if dxf_path is not None and dxf_path.exists():
@@ -245,6 +262,8 @@ def package_project_exports(
         "stl": _url(stl_path),
         "bom_csv": _url(bom_csv_path),
         "engineering_report_md": _url(report_md_path),
+        "urdf": _url(urdf_path),
+        "mjcf": _url(mjcf_path),
         "zip": _url(master_zip_path),
     }
     if dxf_path is not None and dxf_path.exists():

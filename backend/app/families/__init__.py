@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from .actuator_qdd import ActuatorQDDPlugin
 from .base import ProjectFamilyPlugin, compute_project_hash
 from .camera_gimbal import CameraGimbalPlugin
 from .fpv_drone import FpvDronePlugin
 from .hexacopter_x8 import HexacopterX8Plugin
 from .propeller import PropellerPlugin
 from .quadruped_qdd import QuadrupedQDDPlugin
+from .robotic_gripper import RoboticGripperPlugin
 from .rover_4wd import Rover4WDPlugin
 from .underwater_rov import UnderwaterROVPlugin
 from .vtol_tiltrotor import VtolTiltRotorPlugin
@@ -23,6 +25,8 @@ FAMILY_REGISTRY: dict[str, ProjectFamilyPlugin] = {
     "hexacopter_x8": HexacopterX8Plugin(),
     "quadruped_qdd": QuadrupedQDDPlugin(),
     "underwater_rov": UnderwaterROVPlugin(),
+    "actuator_qdd": ActuatorQDDPlugin(),
+    "robotic_gripper": RoboticGripperPlugin(),
 }
 
 

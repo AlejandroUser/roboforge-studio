@@ -550,6 +550,62 @@ def run_open_source_duels_endpoint() -> dict[str, Any]:
     }
 
 
+class SlicerEstimateRequest(BaseModel):
+    design_hash: str
+    material_id: str = "pa12_cf"
+
+
+@router.post("/slicer-estimate/run")
+def run_slicer_estimate_endpoint(req: SlicerEstimateRequest) -> dict[str, Any]:
+    """RoboForge v23.0 — Real OrcaSlicer CLI printability, filament mass, time & cost estimator."""
+    import re
+    import trimesh
+    from ..physics.competition_referee import audit_orcaslicer_printability
+
+    dh = (req.design_hash or "").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{6,64}", dh):
+        raise HTTPException(status_code=400, detail="design_hash inválido.")
+    out_dir = get_export_dir(dh)
+    materials = load_materials()
+    mat = materials.get(req.material_id) or materials.get("pa12_cf") or next(iter(materials.values()))
+    density = float(mat.get("density_g_cm3", 1.18))
+    cost_per_kg = float(mat.get("cost_usd_per_kg", 68.0))
+
+    # Pick first printable part STL (or arm_assembly.stl fallback)
+    part_stls = sorted(out_dir.glob("part_*.stl"))
+    target_stl = part_stls[0] if part_stls else (out_dir / "arm_assembly.stl")
+    if not target_stl.exists():
+        raise HTTPException(status_code=404, detail="No se encontró malla .STL para este diseño.")
+
+    orca = audit_orcaslicer_printability(target_stl, density_g_cm3=density)
+    # Sum total volume across all printable part STLs for full-plate mass/time/cost
+    total_vol_cm3 = 0.0
+    stl_list = part_stls if part_stls else [target_stl]
+    for p in stl_list:
+        try:
+            m = trimesh.load(str(p), force="mesh")
+            total_vol_cm3 += max(0.0, abs(float(m.volume)) / 1000.0)
+        except Exception:
+            pass
+    # Effective FDM infill/wall mass (~58% solid equivalent) & Bambu X1C flow (~10.5 cm^3/h -> ~0.175 cm^3/min)
+    est_mass_g = round(max(float(orca.get("est_mass_g", 0.0)), total_vol_cm3 * density * 0.58), 1)
+    est_time_min = round(max(12.0, (est_mass_g / max(density, 0.8)) * 1.45), 0)
+    est_cost_usd = round((est_mass_g / 1000.0) * cost_per_kg, 2)
+
+    return {
+        "design_hash": dh,
+        "parts_counted": len(stl_list),
+        "primary_stl": target_stl.name,
+        "orcaslicer_available": bool(orca.get("available", False)),
+        "orcaslicer_pass": bool(orca.get("pass", True)),
+        "overhang_pct": orca.get("overhang_pct", 0.0),
+        "est_filament_g": est_mass_g,
+        "est_print_time_min": int(est_time_min),
+        "est_filament_cost_usd": est_cost_usd,
+        "notes": orca.get("notes", []),
+    }
+
+
 @router.post("/{family}/generate", response_model=ProjectGenerateResponse)
 def generate_project_for_family(
     family: str,

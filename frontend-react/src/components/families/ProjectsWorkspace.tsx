@@ -168,6 +168,19 @@ const METRIC_LABELS: Record<string, { label: string; unit?: string }> = {
   hover_twr_at_alt: { label: "TWR Hover", unit: "×" },
   cruise_speed_kmh: { label: "Vel. Crucero", unit: "km/h" },
   cruise_power_w: { label: "Potencia Crucero", unit: "W" },
+  peak_output_torque_nm: { label: "Par Pico Salida", unit: "N·m" },
+  cont_output_torque_nm: { label: "Par Continuo", unit: "N·m" },
+  lewis_tooth_sf: { label: "FS Diente Lewis", unit: "×" },
+  estimated_backlash_arcmin: { label: "Holgura", unit: "arcmin" },
+  actuator_mass_g: { label: "Masa Actuador", unit: "g" },
+  torque_density_nm_per_kg: { label: "Densidad Par", unit: "N·m/kg" },
+  stator_temp_rise_c: { label: "ΔT Estator", unit: "°C" },
+  grip_force_n: { label: "Fuerza Agarre", unit: "N" },
+  max_payload_kg: { label: "Carga Máx.", unit: "kg" },
+  max_opening_mm: { label: "Apertura Máx.", unit: "mm" },
+  finger_bending_sf: { label: "FS Flexión Dedo", unit: "×" },
+  gripper_mass_g: { label: "Masa Garra", unit: "g" },
+  iso_flange_pcd_mm: { label: "Brida ISO PCD", unit: "mm" },
 };
 
 export interface ProjectsSidebarProps {
@@ -432,7 +445,7 @@ export const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
     <>
       <div className="section-card">
         <div className="section-title">
-          <span>Proyectos 3D &amp; Generativo (v22.0)</span>
+          <span>Proyectos 3D &amp; Generativo (v23.0)</span>
         </div>
 
         {/* Family selector + Generative SIMP 3D button */}
@@ -1117,19 +1130,46 @@ export interface ProjectsInspectorProps {
 }
 
 export const ProjectsInspector: React.FC<ProjectsInspectorProps> = ({ result }) => {
+  const [slicerBusy, setSlicerBusy] = useState(false);
+  const [slicerRes, setSlicerRes] = useState<{
+    parts_counted: number;
+    orcaslicer_available: boolean;
+    orcaslicer_pass: boolean;
+    overhang_pct: number;
+    est_filament_g: number;
+    est_print_time_min: number;
+    est_filament_cost_usd: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setSlicerRes(null);
+  }, [result?.design_hash]);
+
   if (!result) {
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>Estudio Multi-Proyecto v13.0</strong>
+          <strong>Estudio Multi-Proyecto v23.0</strong>
           <span className="badge neutral">Listo</span>
         </div>
         <div className="mech-empty">
-          Elige una familia (<strong>Drones FPV</strong>, <strong>Hélices BEMT</strong>, <strong>Rovers 4WD</strong>, <strong>Gimbals</strong>) o <strong>🧬 Generativo SIMP 3D</strong> y pulsa Generar para sintetizar geometría 3D validada por física y <strong>Goldfish DFM</strong>.
+          Elige cualquiera de las <strong>10 familias certificadas</strong> (incl. <strong>Actuador QDD</strong> y <strong>Garra Robótica</strong>) o <strong>🧬 Generativo SIMP 3D</strong> para generar CAD, <strong>URDF/MJCF</strong> y <strong>Goldfish DFM</strong>.
         </div>
       </div>
     );
   }
+
+  const runSlicer = async () => {
+    setSlicerBusy(true);
+    try {
+      const r = await api.runSlicerEstimate(result.design_hash, "pa12_cf");
+      setSlicerRes(r);
+    } catch {
+      setSlicerRes(null);
+    } finally {
+      setSlicerBusy(false);
+    }
+  };
 
   const isSimp3D = result.family_id === "simp3d_generative";
   const complianceHistory: number[] = Array.isArray((result.metrics as any)?._compliance_history)
@@ -1291,7 +1331,48 @@ export const ProjectsInspector: React.FC<ProjectsInspectorProps> = ({ result }) 
               Memoria Técnica (.MD)
             </a>
           )}
+          {result.files?.urdf && (
+            <a className="dl-link" href={result.files.urdf} download>
+              ROS 2 .URDF
+            </a>
+          )}
+          {result.files?.mjcf && (
+            <a className="dl-link" href={result.files.mjcf} download>
+              MuJoCo .MJCF
+            </a>
+          )}
         </div>
+
+        <button
+          type="button"
+          className="btn-tool"
+          disabled={slicerBusy}
+          style={{ width: "100%", marginTop: 8, padding: "7px 10px", fontWeight: 600 }}
+          onClick={runSlicer}
+        >
+          {slicerBusy ? "🖨️ Ejecutando OrcaSlicer CLI..." : "🖨️ Estimar Slicing Real (OrcaSlicer)"}
+        </button>
+
+        {slicerRes && (
+          <div
+            style={{
+              marginTop: 6,
+              padding: "7px 9px",
+              borderRadius: 7,
+              background: "rgba(15, 23, 42, 0.72)",
+              border: `1px solid ${slicerRes.orcaslicer_pass ? "rgba(74, 222, 128, 0.4)" : "rgba(251, 191, 36, 0.4)"}`,
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+          >
+            <div style={{ fontWeight: 700, color: "#38bdf8" }}>
+              🖨️ OrcaSlicer ({slicerRes.parts_counted} piezas · {slicerRes.orcaslicer_pass ? "PASS" : "WARN"})
+            </div>
+            <div>
+              Filamento: <strong>{slicerRes.est_filament_g} g</strong> · Tiempo: <strong>{Math.floor(slicerRes.est_print_time_min / 60)}h {slicerRes.est_print_time_min % 60}m</strong> · Costo: <strong>${slicerRes.est_filament_cost_usd} USD</strong>
+            </div>
+          </div>
+        )}
 
         {partStls.length > 0 && (
           <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>

@@ -641,7 +641,17 @@ export interface DFMAuditReport {
   checks: DFMCheckItem[];
 }
 
-export type ProjectFamilyId = "fpv_drone" | "rover_4wd" | "camera_gimbal" | "propeller";
+export type ProjectFamilyId =
+  | "fpv_drone"
+  | "rover_4wd"
+  | "camera_gimbal"
+  | "propeller"
+  | "vtol_tiltrotor"
+  | "hexacopter_x8"
+  | "quadruped_qdd"
+  | "underwater_rov"
+  | "actuator_qdd"
+  | "robotic_gripper";
 
 export interface ProjectPresetInfo {
   id: string;
