@@ -361,6 +361,16 @@ export default function App() {
   // v14.0 Dedicated Organic Sculpting Studio state (6 domains)
   const [organicRes, setOrganicRes] = useState<OrganicStudioResponse | null>(null);
   const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
+  const [calculixHud, setCalculixHud] = useState<{
+    label: string;
+    glb_url: string;
+    peak_von_mises_mpa: number;
+    sf_xy: number;
+    sf_z: number;
+    max_disp_mm: number;
+    buckle_lambda_cr: number | null;
+    f1_hz: number | null;
+  } | null>(null);
   const [showMissionModal, setShowMissionModal] = useState(false);
   const [missionGlbUrl, setMissionGlbUrl] = useState<string | null>(null);
   const [organicMaterialId, setOrganicMaterialId] = useState<string>("pa12_cf");
@@ -1372,7 +1382,7 @@ export default function App() {
     state.family === "organic"
       ? organicRes?.glb_url || null
       : state.family === "adversarial"
-        ? advLabRes?.glb_url || missionGlbUrl || null
+        ? calculixHud?.glb_url || advLabRes?.glb_url || missionGlbUrl || null
       : state.family === "projects"
       ? projectRes?.files?.glb || null
       : state.family === "arm"
@@ -1583,7 +1593,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v21.0 · R3F</span>
+            <span className="brand-badge">PRO v22.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -2599,7 +2609,12 @@ export default function App() {
             <AdversarialLabSidebar
               materials={materials}
               onResult={(res) => {
+                setCalculixHud(null);
                 setAdvLabRes(res);
+                setExplodeFactor(0);
+              }}
+              onCalculixHeatmap={(res) => {
+                setCalculixHud(res);
                 setExplodeFactor(0);
               }}
               onStatus={(msg) => showToast(msg)}
@@ -2768,8 +2783,10 @@ export default function App() {
                 ? projectRes.name
                 : state.family === "organic" && organicRes
                   ? organicRes.name
-                  : state.family === "adversarial" && advLabRes
-                    ? advLabRes.name
+                  : state.family === "adversarial" && calculixHud
+                    ? `🔥 ${calculixHud.label}`
+                    : state.family === "adversarial" && advLabRes
+                      ? advLabRes.name
                     : state.family === "arm"
                       ? `${armRes?.preset_name || "Brazo Completo"} (${state.arm.dof}-DOF)`
                       : viewingGyroid && gyroidRes
@@ -2793,8 +2810,12 @@ export default function App() {
                         ? ` · FS ${organicRes.metrics.safety_factor.toFixed(2)}×`
                         : ""
                     }`
-                  : state.family === "adversarial" && advLabRes
-                    ? `Estándar ${advLabRes.standard.total_score_100.toFixed(1)}/100 · Extremo ${advLabRes.extreme.tests_passed}/5 (${advLabRes.extreme.extreme_score_100.toFixed(1)})`
+                  : state.family === "adversarial" && calculixHud
+                    ? `CalculiX 2.22 · Von Mises ${calculixHud.peak_von_mises_mpa} MPa · SF_z ${calculixHud.sf_z}× · Desp. ${calculixHud.max_disp_mm} mm${
+                        calculixHud.buckle_lambda_cr != null ? ` · λ_cr ${calculixHud.buckle_lambda_cr}` : ""
+                      }`
+                    : state.family === "adversarial" && advLabRes
+                      ? `Estándar ${advLabRes.standard.total_score_100.toFixed(1)}/100 · Extremo ${advLabRes.extreme.tests_passed}/5 (${advLabRes.extreme.extreme_score_100.toFixed(1)})`
                     : state.family === "arm"
                       ? `TCP (FK): X ${liveTcp.x.toFixed(1)} · Y ${liveTcp.y.toFixed(1)} · Z ${liveTcp.z.toFixed(1)} mm`
                       : viewingGyroid && gyroidRes
@@ -2809,7 +2830,7 @@ export default function App() {
             glbUrl={activeGlbUrl}
             secondaryGlbUrl={secondaryGlbUrl}
             ghostGlbUrl={showGhost ? ghostUrl : null}
-            isFeaMesh={viewingFea}
+            isFeaMesh={viewingFea || (state.family === "adversarial" && Boolean(calculixHud))}
             wireframe={wireframe}
             autoRotate={autoRotate}
             showLoads={showLoads}

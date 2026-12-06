@@ -488,6 +488,68 @@ def run_external_physics_audit(req: ExternalAuditRequest) -> dict[str, Any]:
     return out
 
 
+class CalculiXHeatmapRequest(BaseModel):
+    case_id: str = "rov_hull_200m"
+    material_id: str = "pa12_cf"
+
+
+@router.post("/calculix-fea/run")
+def run_calculix_fea_heatmap(req: CalculiXHeatmapRequest) -> dict[str, Any]:
+    """RoboForge v22.0 — Run live CalculiX 2.22 3D FEA (+ *BUCKLE / *FREQUENCY) and return Von Mises GLB heatmap."""
+    import json
+    from ..physics.calculix_fea import run_live_calculix_heatmap_case
+
+    key = hashlib.sha256(f"v22_ccx|{req.case_id}|{req.material_id}".encode("utf-8")).hexdigest()[:16]
+    out_dir = get_export_dir(key)
+    cache_file = out_dir / "calculix_cache.json"
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            glb_name = str(cached.get("glb_url", "")).rsplit("/", 1)[-1]
+            if glb_name and (out_dir / glb_name).exists():
+                cached["cache_hit"] = True
+                return cached
+        except Exception:
+            pass
+
+    res = run_live_calculix_heatmap_case(
+        case_id=req.case_id,
+        material_id=req.material_id,
+        out_dir=out_dir,
+        design_hash=key,
+    )
+    res["cache_hit"] = False
+    try:
+        cache_file.write_text(json.dumps(res, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return res
+
+
+@router.post("/open-source-duels/run")
+def run_open_source_duels_endpoint() -> dict[str, Any]:
+    """RoboForge v22.0 — Run 4/4 Open-Source Hardware & Extreme Competition Duels (MuJoCo 4.0)."""
+    from ..physics.real_world_duel_suite import run_all_duels
+
+    res = run_all_duels()
+    duels_raw = res.get("duels", {})
+    summary_cards = []
+    for k, d in duels_raw.items():
+        summary_cards.append({
+            "id": k,
+            "title": d.get("duel", d.get("name", k)),
+            "passed": bool(d.get("passed", False)),
+            "failure_count": len(d.get("failures", [])),
+            "headline": d.get("summary", d.get("verdict", "")),
+        })
+    return {
+        "duels_passed": sum(1 for c in summary_cards if c["passed"]),
+        "duels_total": len(summary_cards),
+        "total_failures": sum(c["failure_count"] for c in summary_cards),
+        "cards": summary_cards,
+    }
+
+
 @router.post("/{family}/generate", response_model=ProjectGenerateResponse)
 def generate_project_for_family(
     family: str,

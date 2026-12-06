@@ -432,7 +432,7 @@ export const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
     <>
       <div className="section-card">
         <div className="section-title">
-          <span>Proyectos 3D &amp; Generativo (v21.0)</span>
+          <span>Proyectos 3D &amp; Generativo (v22.0)</span>
         </div>
 
         {/* Family selector + Generative SIMP 3D button */}
@@ -1284,6 +1284,11 @@ export const ProjectsInspector: React.FC<ProjectsInspectorProps> = ({ result }) 
           {result.files?.print_guide_md && (
             <a className="dl-link" href={result.files.print_guide_md} download>
               Guía Slicer (.MD)
+            </a>
+          )}
+          {result.files?.engineering_report_md && (
+            <a className="dl-link" href={result.files.engineering_report_md} download>
+              Memoria Técnica (.MD)
             </a>
           )}
         </div>

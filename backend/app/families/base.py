@@ -208,11 +208,26 @@ def package_project_exports(
     )
     metrics = {**metrics, "design_quality_score": compute_design_quality_score(dfm_audit)}
 
-    # 4. BOM CSV + Master Project ZIP
+    # 4. BOM CSV + v22.0 Automatic Engineering Dossier (ENGINEERING_REPORT.md) + Master Project ZIP
     bom_csv_path = _write_project_bom_csv(bom, output_dir / "project_bom.csv")
+    total_cost = round(sum(b.total_cost_usd for b in bom), 2)
+    report_md_path = _write_engineering_report_md(
+        family_id=family_id,
+        preset_id=preset_id,
+        name=name,
+        design_hash=design_hash,
+        material=material,
+        printer_profile=printer_profile,
+        metrics=metrics,
+        bom=bom,
+        total_cost_usd=total_cost,
+        dfm_audit=dfm_audit,
+        notes=notes or [],
+        out_path=output_dir / "ENGINEERING_REPORT.md",
+    )
     master_zip_path = output_dir / "project_manufacturing_pack.zip"
     with zipfile.ZipFile(master_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for p in (glb_path, step_path, stl_path, bom_csv_path):
+        for p in (glb_path, step_path, stl_path, bom_csv_path, report_md_path):
             if p.exists():
                 zf.write(p, arcname=p.name)
         if dxf_path is not None and dxf_path.exists():
@@ -229,14 +244,13 @@ def package_project_exports(
         "step": _url(step_path),
         "stl": _url(stl_path),
         "bom_csv": _url(bom_csv_path),
+        "engineering_report_md": _url(report_md_path),
         "zip": _url(master_zip_path),
     }
     if dxf_path is not None and dxf_path.exists():
         files["dxf"] = _url(dxf_path)
     for k, p in print_files.items():
         files[k] = _url(p)
-
-    total_cost = round(sum(b.total_cost_usd for b in bom), 2)
 
     return ProjectGenerateResponse(
         family_id=family_id,
@@ -251,6 +265,78 @@ def package_project_exports(
         files=files,
         notes=notes or [],
     )
+
+
+def _write_engineering_report_md(
+    *,
+    family_id: str,
+    preset_id: str,
+    name: str,
+    design_hash: str,
+    material: dict[str, Any],
+    printer_profile: dict[str, Any],
+    metrics: dict[str, Any],
+    bom: list[MasterBomItem],
+    total_cost_usd: float,
+    dfm_audit: Any,
+    notes: list[str],
+    out_path: Path,
+) -> Path:
+    """RoboForge v22.0 — Generate auditable ENGINEERING_REPORT.md Design Dossier."""
+    e_xy = material.get("youngs_xy_mpa", material.get("e_mpa", "—"))
+    e_z = material.get("youngs_z_mpa", "—")
+    y_xy = material.get("yield_xy_mpa", material.get("yield_mpa", "—"))
+    y_z = material.get("yield_z_mpa", "—")
+    rho = material.get("density_g_cm3", "—")
+    lines = [
+        f"# RoboForge Studio Pro — Memoria Técnica de Ingeniería (`{name}`)",
+        "",
+        f"- **Familia / Preset:** `{family_id}` / `{preset_id}`",
+        f"- **Hash de Diseño:** `{design_hash}`",
+        f"- **Material:** `{material.get('name', material.get('id', 'N/D'))}` (`E_xy={e_xy} MPa`, `E_z={e_z} MPa`, `Sy_xy={y_xy} MPa`, `Sy_z={y_z} MPa`, `ρ={rho} g/cm³`)",
+        f"- **Impresora Objetivo:** `{printer_profile.get('name', 'Bambu Lab X1-Carbon')}` (`{printer_profile.get('bed_x_mm', 256)}×{printer_profile.get('bed_y_mm', 256)}×{printer_profile.get('bed_z_mm', 256)} mm`)",
+        f"- **Design Quality Score:** **`{metrics.get('design_quality_score', '—')}/100`**",
+        f"- **Costo Total BOM:** **`${total_cost_usd:.2f} USD`**",
+        "",
+        "## 1. Métricas Físicas y de Rendimiento",
+        "",
+        "| Parámetro | Valor |",
+        "| :--- | :--- |",
+    ]
+    for k, v in metrics.items():
+        lines.append(f"| `{k}` | `{v}` |")
+
+    lines.extend([
+        "",
+        f"## 2. Auditoría Pre-Impresión Goldfish DFM (`{getattr(dfm_audit, 'status', 'ok').upper()}`)",
+        "",
+        f"> {getattr(dfm_audit, 'summary', '')}",
+        "",
+        "| Control | Estado | Detalle |",
+        "| :--- | :--- | :--- |",
+    ])
+    for chk in getattr(dfm_audit, "checks", []) or []:
+        lines.append(f"| {chk.label} | **{chk.status.upper()}** | {chk.detail} |")
+
+    lines.extend([
+        "",
+        "## 3. Lista de Materiales (BOM)",
+        "",
+        "| Código | Pieza | Especificación | Cant. | Costo Total (USD) |",
+        "| :--- | :--- | :--- | ---: | ---: |",
+    ])
+    for item in bom:
+        lines.append(
+            f"| `{item.part_code}` | `{item.part_name}` | {item.spec} | {item.qty} | ${item.total_cost_usd:.2f} |"
+        )
+
+    if notes:
+        lines.extend(["", "## 4. Notas de Ingeniería y Manufactura", ""])
+        for n in notes:
+            lines.append(f"- {n}")
+
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out_path
 
 
 class ProjectFamilyPlugin(ABC):

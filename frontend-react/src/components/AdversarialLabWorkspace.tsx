@@ -13,12 +13,23 @@ const LAB_PRESETS = [
 interface AdversarialLabSidebarProps {
   materials: Record<string, { id?: string; name?: string }>;
   onResult: (res: AdversarialLabResponse) => void;
+  onCalculixHeatmap?: (res: {
+    label: string;
+    glb_url: string;
+    peak_von_mises_mpa: number;
+    sf_xy: number;
+    sf_z: number;
+    max_disp_mm: number;
+    buckle_lambda_cr: number | null;
+    f1_hz: number | null;
+  }) => void;
   onStatus?: (msg: string) => void;
 }
 
 export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
   materials,
   onResult,
+  onCalculixHeatmap,
   onStatus,
 }) => {
   const [presetId, setPresetId] = useState("valkyrie_x5");
@@ -30,11 +41,62 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
   const [tpuSkids, setTpuSkids] = useState(true);
   const [busy, setBusy] = useState(false);
   const [extBusy, setExtBusy] = useState(false);
+  const [ccxCaseId, setCcxCaseId] = useState("rov_hull_200m");
+  const [ccxBusy, setCcxBusy] = useState(false);
+  const [ccxRes, setCcxRes] = useState<{
+    label: string;
+    peak_von_mises_mpa: number;
+    max_disp_mm: number;
+    sf_xy: number;
+    sf_z: number;
+    buckle_lambda_cr: number | null;
+    f1_hz: number | null;
+    n_elements: number;
+    solve_time_s: number;
+  } | null>(null);
+  const [duelsBusy, setDuelsBusy] = useState(false);
+  const [duelsRes, setDuelsRes] = useState<{
+    duels_passed: number;
+    duels_total: number;
+    total_failures: number;
+    cards: Array<{ id: string; title: string; passed: boolean; failure_count: number; headline: string }>;
+  } | null>(null);
   const [extAudit, setExtAudit] = useState<{
     calculix_available: boolean;
     aero_summary: { nf_bemt_ct_mae_pct: number; nf_bemt_cp_mae_pct: number; uiuc_eta_mae_pct: number };
     calculix_summary: { fpv_f1_loaded_hz?: number; rov_sf_z?: number; rov_buckle_lambda?: number } | null;
   } | null>(null);
+
+  const runCalculixHeatmap = async () => {
+    setCcxBusy(true);
+    onStatus?.(`Ejecutando CalculiX 2.22 FEA 3D + Mapa Von Mises (${ccxCaseId})...`);
+    try {
+      const res = await api.runCalculixFeaHeatmap(ccxCaseId, materialId);
+      setCcxRes(res);
+      onCalculixHeatmap?.(res);
+      onStatus?.(
+        `CalculiX 2.22 OK (${res.n_elements.toLocaleString("es")} tets): Von Mises ${res.peak_von_mises_mpa} MPa · SF_z ${res.sf_z}×${res.buckle_lambda_cr ? ` · *BUCKLE λ=${res.buckle_lambda_cr}` : ""}.`
+      );
+    } catch (err) {
+      onStatus?.(`Error en CalculiX 2.22: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCcxBusy(false);
+    }
+  };
+
+  const runDuels = async () => {
+    setDuelsBusy(true);
+    onStatus?.("Ejecutando 4 Duelos Open-Source en MuJoCo 4.0 (Solo12, Source One, BlueROV2, JPL OSR)...");
+    try {
+      const res = await api.runOpenSourceDuels();
+      setDuelsRes(res);
+      onStatus?.(`Duelos Open-Source: ${res.duels_passed}/${res.duels_total} PASS (${res.total_failures} fallos).`);
+    } catch (err) {
+      onStatus?.(`Error en Duelos Open-Source: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDuelsBusy(false);
+    }
+  };
 
   const runExtAudit = async () => {
     setExtBusy(true);
@@ -81,7 +143,7 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>⚔️ Laboratorio Adversarial</span>
-        <span className="badge-tag">v21.0</span>
+        <span className="badge-tag">v22.0</span>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 5, marginBottom: 10 }}>
@@ -185,6 +247,86 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
           </div>
         </div>
       )}
+
+      <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid rgba(148,163,184,0.18)" }}>
+        <div className="field-row" style={{ marginBottom: 6 }}>
+          <div className="field-head"><span>🔥 Mapa 3D CalculiX 2.22 (Von Mises)</span></div>
+          <select value={ccxCaseId} onChange={(e) => setCcxCaseId(e.target.value)}>
+            <option value="rov_hull_200m">Casco ROV 200 m (2.0 MPa + *BUCKLE)</option>
+            <option value="fpv_tbeam_5in">Dron 5" T-Beam (25G + Modal)</option>
+            <option value="vtol_hollow_wing">Ala Hueca VTOL NACA 4412 (+4G + *BUCKLE)</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          className="btn-tool"
+          disabled={ccxBusy}
+          style={{ width: "100%", padding: "8px 10px", fontWeight: 600 }}
+          onClick={runCalculixHeatmap}
+        >
+          {ccxBusy ? "🔥 Mallando Gmsh + CalculiX 2.22..." : "🔥 Renderizar Mapa 3D CalculiX"}
+        </button>
+
+        {ccxRes && (
+          <div
+            style={{
+              marginTop: 7,
+              padding: "8px 10px",
+              borderRadius: 8,
+              background: "rgba(15, 23, 42, 0.72)",
+              border: "1px solid rgba(251, 146, 60, 0.42)",
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+          >
+            <div style={{ fontWeight: 700, color: "#fb923c", marginBottom: 3 }}>
+              🔥 CalculiX 2.22 ({ccxRes.n_elements.toLocaleString("es")} tets · {ccxRes.solve_time_s}s)
+            </div>
+            <div>
+              Von Mises Pico: <strong>{ccxRes.peak_von_mises_mpa} MPa</strong> · Desp.: <strong>{ccxRes.max_disp_mm} mm</strong>
+            </div>
+            <div>
+              SF XY: <strong>{ccxRes.sf_xy}×</strong> · SF Z: <strong style={{ color: ccxRes.sf_z >= 1.5 ? "#4ade80" : "#f87171" }}>{ccxRes.sf_z}×</strong>
+              {ccxRes.buckle_lambda_cr != null && <> · <strong>λ_cr {ccxRes.buckle_lambda_cr}</strong></>}
+              {ccxRes.f1_hz != null && <> · <strong>f1 {ccxRes.f1_hz} Hz</strong></>}
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="btn-tool"
+          disabled={duelsBusy}
+          style={{ width: "100%", marginTop: 8, padding: "8px 10px", fontWeight: 600 }}
+          onClick={runDuels}
+        >
+          {duelsBusy ? "🏆 Corriendo MuJoCo 4.0 (4 Duelos)..." : "🏆 Duelos Open-Source (4/4 MuJoCo)"}
+        </button>
+
+        {duelsRes && (
+          <div
+            style={{
+              marginTop: 7,
+              padding: "8px 10px",
+              borderRadius: 8,
+              background: "rgba(15, 23, 42, 0.72)",
+              border: `1px solid ${duelsRes.duels_passed === duelsRes.duels_total ? "rgba(74, 222, 128, 0.45)" : "rgba(248, 113, 113, 0.45)"}`,
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+          >
+            <div style={{ fontWeight: 700, color: duelsRes.duels_passed === duelsRes.duels_total ? "#4ade80" : "#fbbf24", marginBottom: 4 }}>
+              🏆 Duelos Open-Source: {duelsRes.duels_passed}/{duelsRes.duels_total} PASS ({duelsRes.total_failures} fallos)
+            </div>
+            {duelsRes.cards.map((c) => (
+              <div key={c.id} style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                <span style={{ opacity: 0.85 }}>{c.title.slice(0, 34)}</span>
+                <strong style={{ color: c.passed ? "#4ade80" : "#f87171" }}>{c.passed ? "PASS" : "FAIL"}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

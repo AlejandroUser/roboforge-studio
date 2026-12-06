@@ -232,4 +232,40 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ include_calculix }),
     }),
+
+  runCalculixFeaHeatmap: (case_id: string, material_id = "pa12_cf") =>
+    reqJson<{
+      case_id: string;
+      label: string;
+      material_id: string;
+      design_hash: string;
+      load_case: string;
+      solver: string;
+      glb_url: string;
+      success: boolean;
+      n_nodes: number;
+      n_elements: number;
+      solve_time_s: number;
+      peak_von_mises_mpa: number;
+      p99_von_mises_mpa: number;
+      max_disp_mm: number;
+      sf_xy: number;
+      sf_z: number;
+      buckle_lambda_cr: number | null;
+      f1_hz: number | null;
+      cache_hit?: boolean;
+    }>("/api/projects/calculix-fea/run", {
+      method: "POST",
+      body: JSON.stringify({ case_id, material_id }),
+    }),
+
+  runOpenSourceDuels: () =>
+    reqJson<{
+      duels_passed: number;
+      duels_total: number;
+      total_failures: number;
+      cards: Array<{ id: string; title: string; passed: boolean; failure_count: number; headline: string }>;
+    }>("/api/projects/open-source-duels/run", {
+      method: "POST",
+    }),
 };

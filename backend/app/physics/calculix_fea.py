@@ -310,7 +310,7 @@ def mesh_stl_to_tet_inp(
     surf_stl = stl_p
 
     def _run_gmsh(use_classify: bool) -> tuple[np.ndarray, np.ndarray, list[int], list[np.ndarray]]:
-        gmsh.initialize()
+        gmsh.initialize(interruptible=False)
         try:
             gmsh.option.setNumber("General.Terminal", 0)
             gmsh.option.setNumber("Mesh.CharacteristicLengthMax", float(max_elem_size_mm))
@@ -1334,6 +1334,195 @@ def run_v20_calculix_destruction_suite(
         out_p.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
 
     return report
+
+
+def _stress_to_turbo_rgba(t: np.ndarray) -> np.ndarray:
+    """Map normalized scalar t in [0, 1] to crisp engineering FEA RGBA (0-255)."""
+    tc = np.clip(t, 0.0, 1.0)
+    # 5-stop engineering stress palette: deep blue -> cyan -> green -> yellow -> bright red
+    stops = np.array([0.0, 0.25, 0.50, 0.75, 1.0], dtype=np.float64)
+    r = np.interp(tc, stops, [30, 14, 52, 250, 239])
+    g = np.interp(tc, stops, [64, 165, 211, 204, 68])
+    b = np.interp(tc, stops, [175, 233, 153, 21, 68])
+    a = np.full_like(r, 255.0)
+    return np.stack([r, g, b, a], axis=-1).astype(np.uint8)
+
+
+def export_frd_von_mises_glb(
+    stl_path: Path | str,
+    frd_path: Path | str,
+    out_glb_path: Path | str,
+    scale_max_mpa: float | None = None,
+) -> Path:
+    """RoboForge v22.0 — Project real CalculiX .frd nodal Von Mises stress onto STL surface as vertex-colored GLB."""
+    from scipy.spatial import cKDTree
+
+    nodes_map, _, stress_map = _parse_frd_fields(Path(frd_path))
+    if not nodes_map or not stress_map:
+        raise RuntimeError(f"No nodal stress fields found in {frd_path}")
+
+    common_nids = [nid for nid in stress_map.keys() if nid in nodes_map]
+    coords = np.array([nodes_map[nid] for nid in common_nids], dtype=np.float64)
+    s_arr = np.array([stress_map[nid] for nid in common_nids], dtype=np.float64)
+    sxx, syy, szz, sxy, syz, szx = s_arr.T
+    vm = np.sqrt(
+        0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+        + 3.0 * (sxy ** 2 + syz ** 2 + szx ** 2)
+    )
+
+    loaded = trimesh.load(str(stl_path), force="mesh")
+    mesh = loaded.copy()
+    tree = cKDTree(coords)
+    _, nn_idx = tree.query(mesh.vertices, k=1)
+    vert_vm = vm[nn_idx]
+
+    vmax = float(scale_max_mpa) if (scale_max_mpa and scale_max_mpa > 0.0) else max(float(np.percentile(vert_vm, 99.0)) * 1.15, 1e-3)
+    rgba = _stress_to_turbo_rgba(vert_vm / max(vmax, 1e-6))
+    mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=rgba)
+
+    out_p = Path(out_glb_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    scene = trimesh.Scene()
+    scene.add_geometry(mesh, node_name="calculix_von_mises_mesh")
+    scene.export(str(out_p))
+    return out_p
+
+
+def run_live_calculix_heatmap_case(
+    case_id: str,
+    material_id: str,
+    out_dir: Path,
+    design_hash: str,
+) -> dict[str, Any]:
+    """RoboForge v22.0 — Run live CalculiX 2.22 3D FEA (+ *BUCKLE / *FREQUENCY) and export Von Mises GLB heatmap."""
+    from ..cad.organic_studio import generate_organic_studio_model
+    from ..families.underwater_rov import UnderwaterROVPlugin
+    from ..families.vtol_tiltrotor import VtolTiltRotorPlugin
+    from ..schemas import ProjectGenerateRequest
+
+    ccx_bin = find_calculix_binary()
+    mats = _load_materials()
+    mat = mats.get(material_id) or mats["pa12_cf"]
+    printer = {"name": "Bambu X1C", "bed_x_mm": 256.0, "bed_y_mm": 256.0, "bed_z_mm": 256.0}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ccx_work = out_dir / "ccx_work"
+    ccx_work.mkdir(parents=True, exist_ok=True)
+
+    cid = (case_id or "rov_hull_200m").strip().lower()
+    if cid == "fpv_tbeam_5in":
+        label = 'Dron Orgánico 5" T-Beam (25G + Modal 4×35g)'
+        gen = generate_organic_studio_model("fpv_drone", {"prop_inch": 5.0, "wheelbase_mm": 215.0}, mat, printer, out_dir, design_hash)
+        stl_path = out_dir / "organic_fpv_bottom_plate.stl"
+        auw_g = float(gen["metrics"]["auw_mass_g"])
+        total_f_n = (auw_g / 1000.0) * 9.80665 * 25.0
+
+        def _fix_fc(pts: np.ndarray) -> np.ndarray:
+            r = np.hypot(pts[:, 0], pts[:, 1])
+            return np.where((r <= 24.0) & (pts[:, 2] <= np.min(pts[:, 2]) + 2.5))[0]
+
+        def _load_tips(pts: np.ndarray) -> list[tuple[int, int, float]]:
+            r = np.hypot(pts[:, 0], pts[:, 1])
+            tip_idx = np.where(r >= np.max(r) * 0.84)[0]
+            f_each = total_f_n / max(len(tip_idx), 1)
+            return [(int(i) + 1, 3, float(f_each)) for i in tip_idx]
+
+        mesh_res, fea_res = run_calculix_static_and_buckle(
+            stl_path, ccx_work, "fpv_live", mat,
+            max_elem_size_mm=4.8, fixed_node_selector=_fix_fc, cload_fn=_load_tips,
+            run_buckle=False, run_frequency=True, n_modes=4,
+        )
+        load_desc = f"25G impacto/empuje ({total_f_n:.1f} N total en 4 brazos)"
+        frd_path = ccx_work / "fpv_live_static.frd"
+
+    elif cid == "vtol_hollow_wing":
+        label = "Ala Hueca VTOL NACA 4412 (+4G AIAA DBF + *BUCKLE)"
+        plugin = VtolTiltRotorPlugin()
+        gen = plugin.generate(
+            ProjectGenerateRequest(preset_id="vtol_stealth_1300", material_id=material_id, printer_id="bambu_x1c", params={}),
+            mat, printer, out_dir, design_hash,
+        )
+        stl_path = out_dir / "part_wing_section_root_1.stl"
+        if not stl_path.exists():
+            stl_path = out_dir / "part_wing_section_root.stl"
+        auw_g = float(gen.metrics.get("auw_mass_g", 2300.0))
+        # Root segment carries full half-wing +4G shear (~45 N) in bending along X/Y (segment printed upright along Z)
+        lift_4g_n = 0.5 * (auw_g / 1000.0) * 9.80665 * 4.0
+
+        def _fix_wing_root(pts: np.ndarray) -> np.ndarray:
+            z_min = float(np.min(pts[:, 2]))
+            return np.where(pts[:, 2] <= z_min + 6.0)[0]
+
+        def _load_wing_tip(pts: np.ndarray) -> list[tuple[int, int, float]]:
+            z_max = float(np.max(pts[:, 2]))
+            idx = np.where(pts[:, 2] >= z_max - 12.0)[0]
+            f_each = lift_4g_n / max(len(idx), 1)
+            # Bending normal to chord plane (Y axis in upright print orientation)
+            return [(int(i) + 1, 2, float(f_each)) for i in idx]
+
+        mesh_res, fea_res = run_calculix_static_and_buckle(
+            stl_path, ccx_work, "vtol_wing_live", mat,
+            max_elem_size_mm=6.0, fixed_node_selector=_fix_wing_root, cload_fn=_load_wing_tip,
+            run_buckle=True, run_frequency=False,
+        )
+        load_desc = f"+4G AIAA DBF cortante/flexión raíz ({lift_4g_n:.1f} N) + *BUCKLE piel hueca"
+        frd_path = ccx_work / "vtol_wing_live_static.frd"
+
+    else:
+        cid = "rov_hull_200m"
+        label = "Casco ROV Submarino 200 m (2.0 MPa + *BUCKLE)"
+        plugin = UnderwaterROVPlugin()
+        plugin.generate(
+            ProjectGenerateRequest(preset_id="rov_explorer_100m", material_id=material_id, printer_id="bambu_x1c", params={}),
+            mat, printer, out_dir, design_hash,
+        )
+        stl_path = out_dir / "part_pressure_hull.stl"
+
+        def _fix_rov_flange(pts: np.ndarray) -> np.ndarray:
+            z_max = float(np.max(pts[:, 2]))
+            return np.where(pts[:, 2] >= z_max - 4.0)[0]
+
+        def _dload_rov_ext(faces_info):
+            out_f = []
+            for elem_id, face_id, centroid, normal, _area in faces_info:
+                r_xy = float(math.hypot(centroid[0], centroid[1]))
+                rad_dot = (centroid[0] * normal[0] + centroid[1] * normal[1]) / max(r_xy, 1e-6)
+                if (r_xy > 42.0 and rad_dot > 0.35) or (centroid[2] < 2.0 and normal[2] < -0.5):
+                    out_f.append((elem_id, face_id, 2.0))
+            return out_f
+
+        mesh_res, fea_res = run_calculix_static_and_buckle(
+            stl_path, ccx_work, "rov_live", mat,
+            max_elem_size_mm=5.2, fixed_node_selector=_fix_rov_flange, dload_face_selector=_dload_rov_ext,
+            run_buckle=True, run_frequency=False,
+        )
+        load_desc = "2.0 MPa presión hidrostática externa (200 m) + *BUCKLE"
+        frd_path = ccx_work / "rov_live_static.frd"
+
+    glb_name = f"calculix_{cid}_heatmap.glb"
+    glb_path = out_dir / glb_name
+    if fea_res.success and frd_path.exists():
+        export_frd_von_mises_glb(stl_path, frd_path, glb_path)
+
+    return {
+        "case_id": cid,
+        "label": label,
+        "material_id": material_id,
+        "design_hash": design_hash,
+        "load_case": load_desc,
+        "solver": f"CalculiX 2.22 ({ccx_bin.name}) + Gmsh {gmsh.__version__}",
+        "glb_url": f"/api/files/{design_hash}/{glb_name}",
+        "success": fea_res.success,
+        "n_nodes": mesh_res.n_nodes,
+        "n_elements": mesh_res.n_elements,
+        "solve_time_s": fea_res.solve_time_s,
+        "peak_von_mises_mpa": round(fea_res.peak_von_mises_mpa, 2),
+        "p99_von_mises_mpa": round(fea_res.p99_von_mises_mpa, 2),
+        "max_disp_mm": round(fea_res.max_disp_mm, 3),
+        "sf_xy": round(fea_res.sf_calculix_xy, 2),
+        "sf_z": round(fea_res.sf_calculix_z, 2),
+        "buckle_lambda_cr": round(fea_res.lambda_cr, 2) if fea_res.lambda_cr is not None else None,
+        "f1_hz": round(fea_res.modal_frequencies_hz[0], 1) if fea_res.modal_frequencies_hz else None,
+    }
 
 
 if __name__ == "__main__":
