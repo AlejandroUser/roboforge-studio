@@ -37,6 +37,10 @@ WorkcellLinkStyle = Literal[
     "rounded_truss",
     "tapered_solid",
 ]
+WorkcellTrajectoryProfile = Literal[
+    "min_jerk",
+    "ruckig_scurve",
+]
 
 
 class WorkcellSimulateRequest(BaseModel):
@@ -50,6 +54,7 @@ class WorkcellSimulateRequest(BaseModel):
     base_y_offsets: list[float] | None = Field(default=None)
     speed_scale: float = Field(default=1.0, ge=0.25, le=2.5)
     link_style: WorkcellLinkStyle = Field(default="auto")
+    trajectory_profile: WorkcellTrajectoryProfile = Field(default="min_jerk")
 
 
 class WorkcellOptimizeRequest(BaseModel):
@@ -61,6 +66,7 @@ class WorkcellOptimizeRequest(BaseModel):
     cycle_time_s: float | None = Field(default=None, ge=0.8, le=30.0)
     phase_offsets: list[float] | None = Field(default=None)
     link_style: WorkcellLinkStyle = Field(default="auto")
+    trajectory_profile: WorkcellTrajectoryProfile = Field(default="min_jerk")
 
 
 def _workcell_hash(prefix: str, payload: dict[str, Any]) -> str:
@@ -183,6 +189,7 @@ def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
             speed_scale=req.speed_scale,
             export_dir=export_dir,
             design_hash=design_hash,
+            trajectory_profile=req.trajectory_profile,
         )
         res["arm_mesh_url"] = _prewarm_and_build_arm_mesh_url(
             domain_id=res.get("domain_id", req.domain_id),
@@ -212,6 +219,7 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
             phase_offsets=req.phase_offsets,
             export_dir=export_dir,
             design_hash=design_hash,
+            trajectory_profile=req.trajectory_profile,
         )
         after_meta = (res.get("after") or {}).get("arms_meta", [])
         domain_key = (res.get("after") or {}).get("domain_id", req.domain_id)
@@ -248,6 +256,7 @@ def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
             speed_scale=req.speed_scale,
             export_dir=export_dir,
             design_hash=design_hash,
+            trajectory_profile=req.trajectory_profile,
         )
         arms_meta = res.get("arms_meta", [])
         domain_key = str(res.get("domain_id", req.domain_id))

@@ -116,7 +116,7 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
 
   const runLab = async () => {
     setBusy(true);
-    onStatus?.(`Ejecutando Laboratorio Adversarial v17.0 (Extremo + Sobol 128 + MuJoCo 4.0 + OrcaSlicer)...`);
+    onStatus?.(`Ejecutando Laboratorio Adversarial v26.2 (Extremo + Sobol 128 + MuJoCo 4.0 + OrcaSlicer)...`);
     try {
       const res = await api.runAdversarialLab({
         preset_id: presetId,
@@ -143,7 +143,7 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>⚔️ Laboratorio Adversarial</span>
-        <span className="badge-tag">v25.0</span>
+        <span className="badge-tag">v26.2</span>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 5, marginBottom: 10 }}>
@@ -350,7 +350,7 @@ export const AdversarialLabInspector: React.FC<{ result: AdversarialLabResponse 
   if (!result) {
     return (
       <div className="section-card">
-        <div className="section-title"><span>⚔️ Laboratorio Adversarial v17.0</span></div>
+        <div className="section-title"><span>⚔️ Laboratorio Adversarial v26.2</span></div>
         <p style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
           Selecciona cualquier dron certificado a la izquierda y pulsa <strong>Ejecutar Auditoría Completa</strong> para
           correr en vivo: <strong>Árbitro 100 pts</strong>, <strong>Circuito Extremo (5 pruebas)</strong>,{" "}

@@ -1,6 +1,20 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import type { WorkcellArmMeta, WorkcellConveyorMeta, WorkcellFrame } from "./WorkcellViewport";
+import type {
+  WorkcellPerArmMetric,
+  WorkcellSimResult,
+  WorkcellThermal600s,
+  WorkcellThermalStatus,
+  WorkcellTrajectoryProfile,
+} from "../types";
+
+export type {
+  WorkcellPerArmMetric,
+  WorkcellSimResult,
+  WorkcellThermal600s,
+  WorkcellThermalStatus,
+  WorkcellTrajectoryProfile,
+};
 
 export interface WorkcellDomainInfo {
   id: string;
@@ -23,70 +37,6 @@ export interface WorkcellDomainInfo {
 }
 
 export type WorkcellDomain = WorkcellDomainInfo;
-
-export interface WorkcellPerArmMetric {
-  arm_idx: number;
-  station_role?: string;
-  peak_torque_nm: number;
-  peak_joint_torques_nm?: number[];
-  rms_joint_torques_nm?: number[];
-  thermal_duty_pct?: number;
-  min_manipulability?: number;
-  min_joint_limit_margin_deg?: number;
-  L1?: number;
-  L2?: number;
-  L3?: number;
-  payload_kg?: number;
-  energy_wh?: number;
-  peak_tcp_speed_ms?: number;
-  max_tracking_error_mm?: number;
-  load_index?: number;
-}
-
-export interface WorkcellSimResult {
-  domain_id: string;
-  domain_name: string;
-  n_arms: number;
-  mode: string;
-  payload_kg?: number;
-  base_spacing_m?: number;
-  link_style?: string;
-  is_oem_plant?: boolean;
-  oem_robot?: string;
-  parts_per_hour: number;
-  cycle_time_s: number;
-  line_balance_pct: number;
-  bottleneck_arm_idx: number;
-  peak_torque_nm: number;
-  rated_torque_nm: number;
-  torque_sf: number;
-  max_thermal_duty_pct?: number;
-  thermal_safe?: boolean;
-  min_manipulability?: number;
-  singularity_warning?: boolean;
-  min_joint_limit_margin_deg?: number;
-  per_arm_metrics?: WorkcellPerArmMetric[];
-  energy_wh_cycle: number;
-  min_interarm_dist_mm: number;
-  min_env_clearance_mm?: number;
-  min_clearance_req_mm: number;
-  min_clearance_required_mm?: number;
-  collision_events: number;
-  peak_tcp_speed_ms: number;
-  peak_kinetic_energy_j: number;
-  iso15066_ok: boolean;
-  sim_elapsed_ms: number;
-  conveyor?: WorkcellConveyorMeta | null;
-  arms_meta: WorkcellArmMeta[];
-  frames: WorkcellFrame[];
-  mjcf_url?: string | null;
-  arm_mesh_url?: string | null;
-  improvements?: {
-    throughput_gain_pct: number;
-    clearance_gain_mm: number;
-    energy_change_pct: number;
-  } | null;
-}
 
 export type WorkcellResult = WorkcellSimResult;
 
@@ -224,6 +174,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
   const [spacingM, setSpacingM] = useState(0.56);
   const [cycleS, setCycleS] = useState(2.6);
   const [linkStyle, setLinkStyle] = useState<string>("auto");
+  const [trajectoryProfile, setTrajectoryProfile] = useState<WorkcellTrajectoryProfile>("min_jerk");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -267,6 +218,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         base_spacing_m: spacingM,
         cycle_time_s: cycleS,
         link_style: linkStyle,
+        trajectory_profile: trajectoryProfile,
       });
       onResult(res);
       onStatus?.(
@@ -291,6 +243,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         base_spacing_m: spacingM,
         cycle_time_s: cycleS,
         link_style: linkStyle,
+        trajectory_profile: trajectoryProfile,
       });
       const merged: WorkcellSimResult = {
         ...res.after,
@@ -315,7 +268,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v26.1</span>
+        <span className="badge-tag">v26.2</span>
       </div>
 
       <div className="field-row">
@@ -446,6 +399,19 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         </select>
       </div>
 
+      <div className="field-row">
+        <div className="field-head"><span>Perfil de Trayectoria</span></div>
+        <select
+          className="input-select"
+          style={{ width: "100%", padding: "6px 8px", fontSize: 11 }}
+          value={trajectoryProfile}
+          onChange={(e) => setTrajectoryProfile(e.target.value as WorkcellTrajectoryProfile)}
+        >
+          <option value="min_jerk">Min-Jerk (Quintic)</option>
+          <option value="ruckig_scurve">Ruckig S-Curve (Jerk-Limited)</option>
+        </select>
+      </div>
+
       <button
         type="button"
         className="btn-primary"
@@ -497,7 +463,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v26.1</strong>
+          <strong>🏭 Simulador Multi-Brazo v26.2</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
@@ -582,6 +548,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
         base_spacing_m: result.base_spacing_m,
         cycle_time_s: result.cycle_time_s,
         link_style: result.link_style || "auto",
+        trajectory_profile: result.trajectory_profile,
       });
       const filename = `roboforge_workcell_${result.domain_id}_${result.n_arms}arms_ros2.zip`;
       const url = URL.createObjectURL(blob);
@@ -657,6 +624,71 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               {minMarginDeg !== undefined ? `${minMarginDeg.toFixed(1)}°` : "—"}
             </strong>
           </div>
+          {result.max_winding_temp_600s_c !== undefined && (
+            <div
+              className="metric-box"
+              style={{
+                gridColumn: "1 / -1",
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <span>Térmica ODE 600 s</span>
+                {result.thermal_status_600s && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      color:
+                        result.thermal_status_600s === "OK"
+                          ? "#4ade80"
+                          : result.thermal_status_600s === "WARNING"
+                            ? "#fbbf24"
+                            : "#f87171",
+                      background:
+                        result.thermal_status_600s === "OK"
+                          ? "rgba(34, 197, 94, 0.16)"
+                          : result.thermal_status_600s === "WARNING"
+                            ? "rgba(245, 158, 11, 0.16)"
+                            : "rgba(239, 68, 68, 0.16)",
+                      border:
+                        result.thermal_status_600s === "OK"
+                          ? "1px solid rgba(74, 222, 128, 0.45)"
+                          : result.thermal_status_600s === "WARNING"
+                            ? "1px solid rgba(251, 191, 36, 0.45)"
+                            : "1px solid rgba(248, 113, 113, 0.45)",
+                    }}
+                  >
+                    {result.thermal_status_600s}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 10px", fontSize: 11, alignItems: "baseline" }}>
+                <strong>
+                  T<sub>w</sub> {result.max_winding_temp_600s_c.toFixed(1)} °C
+                </strong>
+                {result.max_housing_temp_600s_c !== undefined && (
+                  <strong>
+                    T<sub>h</sub> {result.max_housing_temp_600s_c.toFixed(1)} °C
+                  </strong>
+                )}
+                {result.time_to_130c_s !== undefined && result.time_to_130c_s !== null && (
+                  <span style={{ color: "#f87171", fontWeight: 600 }}>
+                    t→130°C: {result.time_to_130c_s.toFixed(0)} s
+                  </span>
+                )}
+                {result.friction_energy_wh_cycle !== undefined && (
+                  <span style={{ opacity: 0.8 }}>
+                    Fricción Stribeck: <strong>{result.friction_energy_wh_cycle.toFixed(4)} Wh</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {result.improvements && (
@@ -670,7 +702,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.1:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.2:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>

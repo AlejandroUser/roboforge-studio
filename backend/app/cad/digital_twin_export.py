@@ -409,11 +409,17 @@ def _build_workcell_arm_urdf_xml(
         length: float,
         *,
         rgba: str = "0.75 0.80 0.86 1.0",
+        com_z: float | None = None,
+        diag_inertia: tuple[float, float, float] | None = None,
     ) -> None:
         link_el = ET.SubElement(robot_el, "link", name=link_name)
-        ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
+        if diag_inertia is not None:
+            ixx, iyy, izz = diag_inertia
+        else:
+            ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
+        cz = length * 0.5 if com_z is None else com_z
         inert = ET.SubElement(link_el, "inertial")
-        ET.SubElement(inert, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
+        ET.SubElement(inert, "origin", xyz=f"0 0 {cz:.4f}", rpy="0 0 0")
         ET.SubElement(inert, "mass", value=f"{mass:.4f}")
         ET.SubElement(
             inert,
@@ -437,20 +443,69 @@ def _build_workcell_arm_urdf_xml(
         cg = ET.SubElement(col, "geometry")
         ET.SubElement(cg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
 
+    # Exact inertial parameters matching MuJoCo workcell MJCF (`arm_workcell_sim.build_workcell_mjcf`)
+    i_upper_xy = max(0.008, m_upper * L1 * L1 / 12.0)
+    i_fore_xy = max(0.005, m_fore * L2 * L2 / 12.0)
+
     # Clean articulated per-link visual + collision geometry on all 7 links (no static GLB dump on base_link)
     _add_cylinder_link("base_link", m_ped, r_base, pedestal_h, rgba="0.18 0.22 0.28 1.0")
-    _add_cylinder_link("shoulder_link", m_shoulder, r_base * 0.82, base_h, rgba="0.22 0.68 0.94 1.0")
-    _add_cylinder_link("upper_arm_link", m_upper, r_upper, L1, rgba="0.84 0.88 0.92 1.0")
-    _add_cylinder_link("forearm_link", m_fore, r_fore, L2, rgba="0.76 0.82 0.88 1.0")
-    _add_cylinder_link("wrist_roll_link", m_wrist_a, r_wrist, l3a, rgba="0.26 0.34 0.44 1.0")
-    _add_cylinder_link("wrist_pitch_link", m_wrist_b, r_wrist * 0.9, l3b, rgba="0.52 0.60 0.70 1.0")
-    _add_cylinder_link("ee_link", m_ee, r_ee, ee_offset, rgba="0.88 0.42 0.30 1.0")
+    _add_cylinder_link(
+        "shoulder_link",
+        m_shoulder,
+        r_base * 0.82,
+        base_h,
+        rgba="0.22 0.68 0.94 1.0",
+        com_z=0.04,
+        diag_inertia=(0.012, 0.012, 0.014),
+    )
+    _add_cylinder_link(
+        "upper_arm_link",
+        m_upper,
+        r_upper,
+        L1,
+        rgba="0.84 0.88 0.92 1.0",
+        com_z=L1 * 0.5,
+        diag_inertia=(i_upper_xy, i_upper_xy, 0.006),
+    )
+    _add_cylinder_link(
+        "forearm_link",
+        m_fore,
+        r_fore,
+        L2,
+        rgba="0.76 0.82 0.88 1.0",
+        com_z=L2 * 0.5,
+        diag_inertia=(i_fore_xy, i_fore_xy, 0.004),
+    )
+    _add_cylinder_link(
+        "wrist_roll_link",
+        m_wrist_a,
+        r_wrist,
+        l3a,
+        rgba="0.26 0.34 0.44 1.0",
+        com_z=l3a * 0.5,
+        diag_inertia=(0.002, 0.002, 0.002),
+    )
+    _add_cylinder_link(
+        "wrist_pitch_link",
+        m_wrist_b,
+        r_wrist * 0.9,
+        l3b,
+        rgba="0.52 0.60 0.70 1.0",
+        com_z=l3b * 0.5,
+        diag_inertia=(0.002, 0.002, 0.002),
+    )
+    _add_cylinder_link(
+        "ee_link",
+        m_ee,
+        r_ee,
+        ee_offset,
+        rgba="0.88 0.42 0.30 1.0",
+        com_z=0.025,
+        diag_inertia=(0.003, 0.003, 0.003),
+    )
 
-    # TCP frame link
-    tcp_link = ET.SubElement(robot_el, "link", name="tcp_link")
-    tcp_in = ET.SubElement(tcp_link, "inertial")
-    ET.SubElement(tcp_in, "mass", value="0.0100")
-    ET.SubElement(tcp_in, "inertia", ixx="0.00001", ixy="0", ixz="0", iyy="0.00001", iyz="0", izz="0.00001")
+    # Massless TCP frame link (matches MuJoCo `<site name="tcp_i"/>`)
+    ET.SubElement(robot_el, "link", name="tcp_link")
 
     effort_big = max(20.0, rated_torque_nm)
     effort_small = max(12.0, rated_torque_nm * 0.45)
@@ -524,14 +579,21 @@ def _build_workcell_scene_xacro(
         radius: float,
         length: float,
         rgba: str,
+        *,
+        com_z: float | None = None,
+        diag_inertia: tuple[float, float, float] | None = None,
     ) -> str:
-        ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
+        if diag_inertia is not None:
+            ixx, iyy, izz = diag_inertia
+        else:
+            ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
         clen = max(0.01, length)
         half_z = length * 0.5
+        cz = half_z if com_z is None else com_z
         return (
             f'    <link name="${{prefix}}_{suffix}">\n'
             f'      <inertial>\n'
-            f'        <origin xyz="0 0 {half_z:.4f}" rpy="0 0 0"/>\n'
+            f'        <origin xyz="0 0 {cz:.4f}" rpy="0 0 0"/>\n'
             f'        <mass value="{mass:.4f}"/>\n'
             f'        <inertia ixx="{ixx:.6f}" ixy="0" ixz="0" iyy="{iyy:.6f}" iyz="0" izz="{izz:.6f}"/>\n'
             f'      </inertial>\n'
@@ -553,13 +615,34 @@ def _build_workcell_scene_xacro(
             f'    </link>'
         )
 
+    i_upper_xy = max(0.008, m_upper * L1 * L1 / 12.0)
+    i_fore_xy = max(0.005, m_fore * L2 * L2 / 12.0)
+
     base_link_xml = _xacro_link_block("base_link", m_ped, r_base, pedestal_h, "0.18 0.22 0.28 1.0")
-    shoulder_link_xml = _xacro_link_block("shoulder_link", m_shoulder, r_base * 0.82, base_h, "0.22 0.68 0.94 1.0")
-    upper_arm_link_xml = _xacro_link_block("upper_arm_link", m_upper, r_upper, L1, "0.84 0.88 0.92 1.0")
-    forearm_link_xml = _xacro_link_block("forearm_link", m_fore, r_fore, L2, "0.76 0.82 0.88 1.0")
-    wrist_roll_link_xml = _xacro_link_block("wrist_roll_link", m_wrist_a, r_wrist, l3a, "0.26 0.34 0.44 1.0")
-    wrist_pitch_link_xml = _xacro_link_block("wrist_pitch_link", m_wrist_b, r_wrist * 0.9, l3b, "0.52 0.60 0.70 1.0")
-    ee_link_xml = _xacro_link_block("ee_link", m_ee, r_ee, ee_offset, "0.88 0.42 0.30 1.0")
+    shoulder_link_xml = _xacro_link_block(
+        "shoulder_link", m_shoulder, r_base * 0.82, base_h, "0.22 0.68 0.94 1.0",
+        com_z=0.04, diag_inertia=(0.012, 0.012, 0.014),
+    )
+    upper_arm_link_xml = _xacro_link_block(
+        "upper_arm_link", m_upper, r_upper, L1, "0.84 0.88 0.92 1.0",
+        com_z=L1 * 0.5, diag_inertia=(i_upper_xy, i_upper_xy, 0.006),
+    )
+    forearm_link_xml = _xacro_link_block(
+        "forearm_link", m_fore, r_fore, L2, "0.76 0.82 0.88 1.0",
+        com_z=L2 * 0.5, diag_inertia=(i_fore_xy, i_fore_xy, 0.004),
+    )
+    wrist_roll_link_xml = _xacro_link_block(
+        "wrist_roll_link", m_wrist_a, r_wrist, l3a, "0.26 0.34 0.44 1.0",
+        com_z=l3a * 0.5, diag_inertia=(0.002, 0.002, 0.002),
+    )
+    wrist_pitch_link_xml = _xacro_link_block(
+        "wrist_pitch_link", m_wrist_b, r_wrist * 0.9, l3b, "0.52 0.60 0.70 1.0",
+        com_z=l3b * 0.5, diag_inertia=(0.002, 0.002, 0.002),
+    )
+    ee_link_xml = _xacro_link_block(
+        "ee_link", m_ee, r_ee, ee_offset, "0.88 0.42 0.30 1.0",
+        com_z=0.025, diag_inertia=(0.003, 0.003, 0.003),
+    )
 
     cx = float(conveyor.get("x", 0.0))
     cy = float(conveyor.get("y", conveyor.get("y_offset_m", 0.35)))
@@ -675,12 +758,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-3.1416" upper="3.1416" effort="{eff_small * 0.7:.2f}" velocity="6.28"/>
     </joint>
 
-    <link name="${{prefix}}_tcp_link">
-      <inertial>
-        <mass value="0.0100"/>
-        <inertia ixx="0.00001" ixy="0" ixz="0" iyy="0.00001" iyz="0" izz="0.00001"/>
-      </inertial>
-    </link>
+    <link name="${{prefix}}_tcp_link"/>
     <joint name="${{prefix}}_tcp_joint" type="fixed">
       <parent link="${{prefix}}_ee_link"/>
       <child link="${{prefix}}_tcp_link"/>

@@ -49,8 +49,12 @@ export type {
   WorkcellPerArmMetric,
   WorkcellResult,
   WorkcellSimResult,
+  WorkcellThermal600s,
+  WorkcellThermalStatus,
+  WorkcellTrajectoryProfile,
 } from "./components/WorkcellStudioPanel";
 export type { WorkcellFrame } from "./components/WorkcellViewport";
+import type { WorkcellTrajectoryProfile } from "./types";
 
 export interface WorkcellSimulatePayload {
   domain_id: string;
@@ -60,6 +64,7 @@ export interface WorkcellSimulatePayload {
   base_spacing_m?: number;
   cycle_time_s?: number;
   link_style?: string;
+  trajectory_profile?: WorkcellTrajectoryProfile;
 }
 
 export async function exportWorkcellRos2Zip(payload: WorkcellSimulatePayload): Promise<Blob> {

@@ -1,3 +1,5 @@
+import type { WorkcellArmMeta, WorkcellConveyorMeta, WorkcellFrame } from "./components/WorkcellViewport";
+
 export type FamilyId = "links" | "mounts" | "gears" | "arm" | "projects" | "organic" | "adversarial" | "workcell";
 
 export interface AdversarialLabRequest {
@@ -743,4 +745,103 @@ export interface Simp3DLinkResponse {
   compliance_history: number[];
   dfm_audit: DFMAuditReport;
   notes: string[];
+}
+
+// v26.2: Multi-Arm Workcell Deep Physics (Ruckig S-Curve + Stribeck Friction + 2-Node Thermal ODE 600s)
+export type WorkcellTrajectoryProfile = "min_jerk" | "ruckig_scurve";
+export type WorkcellThermalStatus = "OK" | "WARNING" | "DERATING" | "FAULT";
+
+export interface WorkcellThermalArmDetail {
+  arm_idx: number;
+  winding_temp_600s_c: number;
+  housing_temp_600s_c: number;
+  thermal_status: WorkcellThermalStatus;
+  time_to_130c_s?: number | null;
+  hot_joint_idx?: number;
+  per_joint_winding_c?: number[];
+  per_joint_housing_c?: number[];
+  [key: string]: any;
+}
+
+export interface WorkcellThermal600s {
+  per_arm: WorkcellThermalArmDetail[];
+  ambient_c: number;
+  duration_s: number;
+  limit_class_f_c: number;
+  limit_class_h_c: number;
+}
+
+export interface WorkcellPerArmMetric {
+  arm_idx: number;
+  station_role?: string;
+  peak_torque_nm: number;
+  peak_joint_torques_nm?: number[];
+  rms_joint_torques_nm?: number[];
+  thermal_duty_pct?: number;
+  winding_temp_600s_c?: number;
+  housing_temp_600s_c?: number;
+  thermal_status_600s?: WorkcellThermalStatus;
+  min_manipulability?: number;
+  min_joint_limit_margin_deg?: number;
+  L1?: number;
+  L2?: number;
+  L3?: number;
+  payload_kg?: number;
+  energy_wh?: number;
+  friction_energy_wh?: number;
+  peak_tcp_speed_ms?: number;
+  max_tracking_error_mm?: number;
+  load_index?: number;
+}
+
+export interface WorkcellSimResult {
+  domain_id: string;
+  domain_name: string;
+  n_arms: number;
+  mode: string;
+  trajectory_profile?: WorkcellTrajectoryProfile;
+  payload_kg?: number;
+  base_spacing_m?: number;
+  link_style?: string;
+  is_oem_plant?: boolean;
+  oem_robot?: string;
+  parts_per_hour: number;
+  cycle_time_s: number;
+  line_balance_pct: number;
+  bottleneck_arm_idx: number;
+  peak_torque_nm: number;
+  rated_torque_nm: number;
+  torque_sf: number;
+  max_thermal_duty_pct?: number;
+  thermal_safe?: boolean;
+  max_winding_temp_600s_c?: number;
+  max_housing_temp_600s_c?: number;
+  thermal_status_600s?: WorkcellThermalStatus;
+  time_to_130c_s?: number | null;
+  thermal_600s?: WorkcellThermal600s;
+  min_manipulability?: number;
+  singularity_warning?: boolean;
+  min_joint_limit_margin_deg?: number;
+  per_arm_metrics?: WorkcellPerArmMetric[];
+  energy_wh_cycle: number;
+  friction_energy_wh_cycle?: number;
+  min_interarm_dist_mm: number;
+  min_env_clearance_mm?: number;
+  min_clearance_req_mm: number;
+  min_clearance_required_mm?: number;
+  collision_events: number;
+  peak_tcp_speed_ms: number;
+  peak_kinetic_energy_j: number;
+  iso15066_ok: boolean;
+  sim_elapsed_ms: number;
+  conveyor?: WorkcellConveyorMeta | null;
+  arms_meta: WorkcellArmMeta[];
+  frames: WorkcellFrame[];
+  mjcf_url?: string | null;
+  arm_mesh_url?: string | null;
+  improvements?: {
+    throughput_gain_pct: number;
+    clearance_gain_mm: number;
+    energy_change_pct: number;
+  } | null;
 }

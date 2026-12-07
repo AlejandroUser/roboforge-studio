@@ -28,6 +28,18 @@ try:
 except ImportError:  # pragma: no cover
     mujoco = None
 
+try:
+    import ruckig  # type: ignore
+except ImportError:  # pragma: no cover
+    ruckig = None
+
+from .actuator_thermal_ode import (
+    DEFAULT_AMBIENT_C,
+    DEFAULT_DURATION_S,
+    LIMIT_CLASS_F_C,
+    LIMIT_CLASS_H_C,
+    simulate_arm_thermal_600s,
+)
 from .arm_workcell_domains import get_workcell_domain
 
 TURRET_H = 0.08
@@ -467,6 +479,106 @@ def _build_station_ik_waypoints(
     return all_joint_wps, all_cart_wps
 
 
+def _stribeck_friction_torque(
+    qd: np.ndarray,
+    tau_peak_limits: np.ndarray,
+) -> np.ndarray:
+    """Stribeck + Coulomb + viscous joint friction torque [Nm]."""
+    tau_c = 0.018 * tau_peak_limits
+    tau_s = 1.35 * tau_c
+    v_s = 0.12
+    b_v = 0.004 * tau_peak_limits
+    stribeck = tau_c + (tau_s - tau_c) * np.exp(-((np.abs(qd) / v_s) ** 2))
+    return stribeck * np.tanh(qd / 0.02) + b_v * qd
+
+
+def _build_ruckig_scurve_table(
+    waypoints: np.ndarray,
+    cycle_time_s: float,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute dense periodic C2 jerk-limited S-curve lookup table via Ruckig 0.19.4."""
+    n_seg = int(waypoints.shape[0])
+    seg_dur = max(cycle_time_s / n_seg, 1e-4)
+    n_per_seg = max(64, int(round(seg_dur / max(dt, 1e-4))))
+    n_total = n_seg * n_per_seg
+
+    q_tab = np.zeros((n_total, 6), dtype=np.float64)
+    qd_tab = np.zeros((n_total, 6), dtype=np.float64)
+    qdd_tab = np.zeros((n_total, 6), dtype=np.float64)
+
+    if ruckig is None:
+        for idx in range(n_total):
+            p = idx / n_total
+            q_tab[idx], qd_tab[idx], qdd_tab[idx] = _eval_arm_trajectory(waypoints, p, cycle_time_s)
+        return q_tab, qd_tab, qdd_tab
+
+    otg = ruckig.Ruckig(6, dt)
+    for seg_idx in range(n_seg):
+        q0 = waypoints[seg_idx]
+        q1 = waypoints[(seg_idx + 1) % n_seg]
+        dq_abs = np.maximum(np.abs(q1 - q0), 1e-3)
+
+        solved = False
+        traj = ruckig.Trajectory(6)
+        for mult in (1.0, 2.0, 4.0):
+            inp = ruckig.InputParameter(6)
+            inp.current_position = q0.tolist()
+            inp.current_velocity = [0.0] * 6
+            inp.current_acceleration = [0.0] * 6
+            inp.target_position = q1.tolist()
+            inp.target_velocity = [0.0] * 6
+            inp.target_acceleration = [0.0] * 6
+            inp.max_velocity = np.maximum(0.5, mult * 1.60 * dq_abs / seg_dur).tolist()
+            inp.max_acceleration = np.maximum(2.0, mult * 9.0 * dq_abs / (seg_dur * seg_dur)).tolist()
+            inp.max_jerk = np.maximum(10.0, mult * 65.0 * dq_abs / (seg_dur ** 3)).tolist()
+            inp.minimum_duration = seg_dur
+            res = otg.calculate(inp, traj)
+            if res in (ruckig.Result.Working, ruckig.Result.Finished) and traj.duration <= seg_dur * 1.01:
+                solved = True
+                break
+
+        base = seg_idx * n_per_seg
+        if solved:
+            dur_eff = float(traj.duration)
+            for k in range(n_per_seg):
+                t_local = (k / n_per_seg) * dur_eff
+                pos, vel, acc = traj.at_time(t_local)
+                q_tab[base + k] = pos
+                qd_tab[base + k] = vel
+                qdd_tab[base + k] = acc
+        else:
+            dq = q1 - q0
+            for k in range(n_per_seg):
+                u = k / n_per_seg
+                s, ds, dds = _min_jerk(u)
+                q_tab[base + k] = q0 + s * dq
+                qd_tab[base + k] = (ds / seg_dur) * dq
+                qdd_tab[base + k] = (dds / (seg_dur * seg_dur)) * dq
+
+    return q_tab, qd_tab, qdd_tab
+
+
+def _eval_ruckig_table(
+    table: tuple[np.ndarray, np.ndarray, np.ndarray],
+    phase: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Smoothly evaluate precomputed periodic Ruckig S-curve lookup table with linear interpolation."""
+    q_tab, qd_tab, qdd_tab = table
+    n_total = q_tab.shape[0]
+    p = phase % 1.0
+    f_idx = p * n_total
+    i0 = int(math.floor(f_idx)) % n_total
+    i1 = (i0 + 1) % n_total
+    alpha = f_idx - math.floor(f_idx)
+    one_m = 1.0 - alpha
+    return (
+        one_m * q_tab[i0] + alpha * q_tab[i1],
+        one_m * qd_tab[i0] + alpha * qd_tab[i1],
+        one_m * qdd_tab[i0] + alpha * qdd_tab[i1],
+    )
+
+
 def _eval_arm_trajectory(
     waypoints: np.ndarray,
     phase: float,
@@ -503,6 +615,7 @@ def run_workcell_mujoco_sim(
     export_dir: str | Path | None = None,
     design_hash: str | None = None,
     *,
+    trajectory_profile: str = "min_jerk",
     record_frames: bool = True,
     dist_check_stride: int = 10,
     conveyor_height_override_m: float | None = None,
@@ -516,6 +629,11 @@ def run_workcell_mujoco_sim(
     canonical_domain_id = str(domain["id"])
     n_arms = max(1, min(4, int(n_arms)))
     effective_mode = "solo" if n_arms == 1 else mode
+    effective_profile = (
+        "ruckig_scurve"
+        if str(trajectory_profile).strip().lower() == "ruckig_scurve"
+        else "min_jerk"
+    )
 
     eff_payload = float(payload_kg) if payload_kg is not None else float(domain["payload_kg"])
     eff_spacing = float(base_spacing_m) if base_spacing_m is not None else float(domain["default_spacing_m"])
@@ -673,15 +791,25 @@ def run_workcell_mujoco_sim(
     kp_ct = wn * wn
     kd_ct = 2.0 * wn  # zeta = 1.0
 
+    dt = float(model.opt.timestep)
+    arm_ruckig_tables: list[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
+    if effective_profile == "ruckig_scurve":
+        arm_ruckig_tables = [
+            _build_ruckig_scurve_table(arm_waypoints[i], eff_cycle, dt)
+            for i in range(n_arms)
+        ]
+
     # Initialize arm states at t = 0 on the trajectory (zero startup transient)
     for i in range(n_arms):
-        q0, qd0, _ = _eval_arm_trajectory(arm_waypoints[i], eff_phases[i], eff_cycle)
+        if arm_ruckig_tables is not None:
+            q0, qd0, _ = _eval_ruckig_table(arm_ruckig_tables[i], eff_phases[i])
+        else:
+            q0, qd0, _ = _eval_arm_trajectory(arm_waypoints[i], eff_phases[i], eff_cycle)
         for j in range(6):
             data.qpos[arm_qpos_idx[i][j]] = q0[j]
             data.qvel[arm_dof_idx[i][j]] = qd0[j]
     mujoco.mj_forward(model, data)
 
-    dt = float(model.opt.timestep)
     n_steps = max(250, int(round(eff_cycle / dt)))
     target_fps = 30.0
     frame_stride = max(1, int(round((1.0 / target_fps) / dt)))
@@ -695,7 +823,10 @@ def run_workcell_mujoco_sim(
     arm_peak_torque = np.zeros(n_arms, dtype=np.float64)
     arm_joint_peak_torque = np.zeros((n_arms, 6), dtype=np.float64)
     arm_tau_sq_sum = np.zeros((n_arms, 6), dtype=np.float64)
+    arm_motor_tau_sq_sum = np.zeros((n_arms, 6), dtype=np.float64)
+    arm_qd_sq_sum = np.zeros((n_arms, 6), dtype=np.float64)
     arm_energy_j = np.zeros(n_arms, dtype=np.float64)
+    arm_friction_energy_j = np.zeros(n_arms, dtype=np.float64)
     arm_peak_speed = np.zeros(n_arms, dtype=np.float64)
     arm_max_track_err_m = np.zeros(n_arms, dtype=np.float64)
     arm_min_manip = np.full(n_arms, 1e9, dtype=np.float64)
@@ -745,7 +876,10 @@ def run_workcell_mujoco_sim(
 
         q_des_list: list[np.ndarray] = []
         for i in range(n_arms):
-            q_des, qd_des, qdd_des = _eval_arm_trajectory(arm_waypoints[i], u_cycle + eff_phases[i], eff_cycle)
+            if arm_ruckig_tables is not None:
+                q_des, qd_des, qdd_des = _eval_ruckig_table(arm_ruckig_tables[i], u_cycle + eff_phases[i])
+            else:
+                q_des, qd_des, qdd_des = _eval_arm_trajectory(arm_waypoints[i], u_cycle + eff_phases[i], eff_cycle)
             q_des_list.append(q_des)
 
             q_ids = arm_qpos_idx[i]
@@ -769,6 +903,18 @@ def run_workcell_mujoco_sim(
 
             abs_tau = np.abs(tau_clamped)
             arm_tau_sq_sum[i] += tau_clamped * tau_clamped
+            arm_qd_sq_sum[i] += qd_cur * qd_cur
+
+            # Stribeck + viscous friction & harmonic/cycloidal gearbox efficiency (eta_fwd=0.85, eta_rev=0.78)
+            tau_f = _stribeck_friction_torque(qd_cur, tau_peak_limits)
+            tau_motor = np.where(
+                tau_clamped * qd_cur >= 0.0,
+                (tau_clamped + tau_f) / 0.85,
+                (tau_clamped + tau_f) * 0.78,
+            )
+            arm_motor_tau_sq_sum[i] += tau_motor * tau_motor
+            arm_friction_energy_j[i] += float(np.sum(np.abs(tau_f * qd_cur))) * dt
+
             np.maximum(arm_joint_peak_torque[i], abs_tau, out=arm_joint_peak_torque[i])
             arm_max_t = float(np.max(abs_tau))
             if arm_max_t > arm_peak_torque[i]:
@@ -964,12 +1110,44 @@ def run_workcell_mujoco_sim(
 
     # Phase 1: RMS thermal torque, Yoshikawa manipulability, and joint limit margin
     arm_rms_torques = np.sqrt(arm_tau_sq_sum / max(n_steps, 1))
+    arm_motor_rms_torques = np.sqrt(arm_motor_tau_sq_sum / max(n_steps, 1))
+    arm_rms_speeds = np.sqrt(arm_qd_sq_sum / max(n_steps, 1))
     arm_thermal_duty_pct = np.max(
         (arm_rms_torques / np.maximum(cont_thermal_limits[None, :], 1e-6)) * 100.0,
         axis=1,
     )
     max_thermal_duty_pct = float(np.max(arm_thermal_duty_pct))
     thermal_safe = bool(max_thermal_duty_pct <= 100.0)
+
+    # Phase 2 (v26.2): Coupled 2-node LPTN actuator thermal ODE (600 s continuous shift)
+    thermal_per_arm: list[dict[str, Any]] = []
+    status_rank = {"OK": 0, "WARNING": 1, "DERATING": 2, "FAULT": 3}
+    worst_thermal_status = "OK"
+    max_winding_temp_600s_c = DEFAULT_AMBIENT_C
+    max_housing_temp_600s_c = DEFAULT_AMBIENT_C
+    time_to_130c_candidates: list[float] = []
+
+    for i in range(n_arms):
+        t_res = simulate_arm_thermal_600s(
+            tau_rms_nm=arm_motor_rms_torques[i],
+            tau_peak_limits_nm=tau_peak_limits,
+            omega_rms_rad_s=arm_rms_speeds[i],
+            duration_s=DEFAULT_DURATION_S,
+            ambient_c=DEFAULT_AMBIENT_C,
+        )
+        t_res_with_arm = {"arm_idx": i, **t_res}
+        thermal_per_arm.append(t_res_with_arm)
+        if float(t_res["winding_temp_600s_c"]) > max_winding_temp_600s_c:
+            max_winding_temp_600s_c = float(t_res["winding_temp_600s_c"])
+        if float(t_res["housing_temp_600s_c"]) > max_housing_temp_600s_c:
+            max_housing_temp_600s_c = float(t_res["housing_temp_600s_c"])
+        st_i = str(t_res["thermal_status"])
+        if status_rank.get(st_i, 0) > status_rank.get(worst_thermal_status, 0):
+            worst_thermal_status = st_i
+        if t_res["time_to_130c_s"] is not None:
+            time_to_130c_candidates.append(float(t_res["time_to_130c_s"]))
+
+    min_time_to_130c_s = round(min(time_to_130c_candidates), 1) if time_to_130c_candidates else None
 
     arm_min_manip_clean = np.where(arm_min_manip < 1e8, arm_min_manip, 0.0)
     min_manipulability = float(np.min(arm_min_manip_clean))
@@ -985,6 +1163,9 @@ def run_workcell_mujoco_sim(
             "peak_joint_torques_nm": [round(float(v), 2) for v in arm_joint_peak_torque[i]],
             "rms_joint_torques_nm": [round(float(v), 2) for v in arm_rms_torques[i]],
             "thermal_duty_pct": round(float(arm_thermal_duty_pct[i]), 2),
+            "winding_temp_600s_c": round(float(thermal_per_arm[i]["winding_temp_600s_c"]), 1),
+            "housing_temp_600s_c": round(float(thermal_per_arm[i]["housing_temp_600s_c"]), 1),
+            "thermal_status_600s": str(thermal_per_arm[i]["thermal_status"]),
             "min_manipulability": round(float(arm_min_manip_clean[i]), 4),
             "min_joint_limit_margin_deg": round(float(arm_min_jnt_margin_deg[i]), 2),
             "L1": round(dims["L1"], 4),
@@ -992,6 +1173,7 @@ def run_workcell_mujoco_sim(
             "L3": round(dims["L3"], 4),
             "payload_kg": round(eff_payload, 3),
             "energy_wh": round(float(arm_energy_j[i] / 3600.0), 4),
+            "friction_energy_wh": round(float(arm_friction_energy_j[i] / 3600.0), 4),
             "peak_tcp_speed_ms": round(float(arm_peak_speed[i]), 3),
             "max_tracking_error_mm": round(float(arm_max_track_err_m[i] * 1000.0), 2),
             "load_index": round(float(arm_load[i]), 2),
@@ -1005,6 +1187,7 @@ def run_workcell_mujoco_sim(
     else:
         torque_sf = rated_torque / max(peak_torque_nm, 1e-6)
     energy_wh_cycle = float(np.sum(arm_energy_j)) / 3600.0
+    friction_energy_wh_cycle = float(np.sum(arm_friction_energy_j)) / 3600.0
     min_interarm_dist_mm = max(0.0, min_interarm_dist_m * 1000.0) if min_interarm_dist_m < 9.0 else 0.0
     min_env_clearance_mm = max(0.0, min_env_dist_m * 1000.0) if min_env_dist_m < 9.0 else 0.0
     max_tracking_error_mm = float(np.max(arm_max_track_err_m) * 1000.0)
@@ -1041,6 +1224,7 @@ def run_workcell_mujoco_sim(
         "domain_name": domain["name"],
         "n_arms": n_arms,
         "mode": effective_mode,
+        "trajectory_profile": effective_profile,
         "payload_kg": round(eff_payload, 3),
         "base_spacing_m": round(eff_spacing, 4),
         "phase_offsets": [round(p, 4) for p in eff_phases],
@@ -1054,6 +1238,17 @@ def run_workcell_mujoco_sim(
         "torque_sf": round(torque_sf, 2),
         "max_thermal_duty_pct": round(max_thermal_duty_pct, 2),
         "thermal_safe": thermal_safe,
+        "max_winding_temp_600s_c": round(max_winding_temp_600s_c, 1),
+        "max_housing_temp_600s_c": round(max_housing_temp_600s_c, 1),
+        "thermal_status_600s": worst_thermal_status,
+        "time_to_130c_s": min_time_to_130c_s,
+        "thermal_600s": {
+            "per_arm": thermal_per_arm,
+            "ambient_c": DEFAULT_AMBIENT_C,
+            "duration_s": DEFAULT_DURATION_S,
+            "limit_class_f_c": LIMIT_CLASS_F_C,
+            "limit_class_h_c": LIMIT_CLASS_H_C,
+        },
         "min_manipulability": round(min_manipulability, 4),
         "singularity_warning": singularity_warning,
         "min_joint_limit_margin_deg": round(min_joint_limit_margin_deg, 2),
@@ -1061,6 +1256,7 @@ def run_workcell_mujoco_sim(
         "is_oem_plant": bool(domain.get("is_oem_plant", False)),
         "oem_robot": domain.get("oem_robot"),
         "energy_wh_cycle": round(energy_wh_cycle, 4),
+        "friction_energy_wh_cycle": round(friction_energy_wh_cycle, 4),
         "min_interarm_dist_mm": round(min_interarm_dist_mm, 1),
         "min_env_clearance_mm": round(min_env_clearance_mm, 1),
         "min_clearance_required_mm": min_clr_req,

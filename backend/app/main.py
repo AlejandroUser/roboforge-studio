@@ -174,7 +174,7 @@ MEDIA_TYPES: dict[str, str] = {
 app = FastAPI(
     title="RoboForge Studio API",
     description="Motor paramétrico CAD (build123d) y análisis estructural para eslabones robóticos.",
-    version="26.1.0",
+    version="26.2.0",
 )
 
 app.add_middleware(

@@ -105,12 +105,18 @@ def optimize_workcell(
     phase_offsets: list[float] | None = None,
     export_dir: str | Path | None = None,
     design_hash: str | None = None,
+    trajectory_profile: str = "min_jerk",
 ) -> dict[str, Any]:
     """Run baseline MuJoCo sim, optimize layout/phase/cycle, and verify winner in MuJoCo 4.0."""
     t0 = time.perf_counter()
     domain = get_workcell_domain(domain_id)
     n_arms = max(1, min(4, int(n_arms)))
     effective_mode = "solo" if n_arms == 1 else mode
+    effective_profile = (
+        "ruckig_scurve"
+        if str(trajectory_profile).strip().lower() == "ruckig_scurve"
+        else "min_jerk"
+    )
 
     # 1. Baseline ("before") simulation with full frames for comparison
     before = run_workcell_mujoco_sim(
@@ -121,6 +127,7 @@ def optimize_workcell(
         base_spacing_m=base_spacing_m,
         cycle_time_s=cycle_time_s,
         phase_offsets=phase_offsets,
+        trajectory_profile=effective_profile,
         record_frames=True,
         dist_check_stride=16,
     )
@@ -162,6 +169,7 @@ def optimize_workcell(
             base_spacing_m=sp,
             cycle_time_s=cy,
             phase_offsets=phases,
+            trajectory_profile=effective_profile,
             record_frames=False,
             dist_check_stride=32,
         )
@@ -254,6 +262,7 @@ def optimize_workcell(
         phase_offsets=best_phases,
         export_dir=export_dir,
         design_hash=design_hash,
+        trajectory_profile=effective_profile,
         record_frames=True,
         dist_check_stride=16,
     )
@@ -280,6 +289,7 @@ def optimize_workcell(
         "domain_name": domain["name"],
         "n_arms": n_arms,
         "mode": effective_mode,
+        "trajectory_profile": effective_profile,
         "before": before,
         "after": after,
         "improvements": {
