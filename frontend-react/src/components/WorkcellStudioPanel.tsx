@@ -42,6 +42,7 @@ export interface WorkcellSimResult {
   arms_meta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
   mjcf_url?: string | null;
+  arm_mesh_url?: string | null;
   improvements?: {
     throughput_gain_pct: number;
     clearance_gain_mm: number;
@@ -81,6 +82,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
   const [payloadKg, setPayloadKg] = useState(0.8);
   const [spacingM, setSpacingM] = useState(0.56);
   const [cycleS, setCycleS] = useState(2.6);
+  const [linkStyle, setLinkStyle] = useState<string>("auto");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -111,6 +113,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         payload_kg: payloadKg,
         base_spacing_m: spacingM,
         cycle_time_s: cycleS,
+        link_style: linkStyle,
       });
       onResult(res);
       onStatus?.(
@@ -134,11 +137,13 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         payload_kg: payloadKg,
         base_spacing_m: spacingM,
         cycle_time_s: cycleS,
+        link_style: linkStyle,
       });
       const merged: WorkcellSimResult = {
         ...res.after,
         improvements: res.improvements,
         mjcf_url: res.mjcf_url || res.after.mjcf_url,
+        arm_mesh_url: res.arm_mesh_url || res.after.arm_mesh_url,
       };
       onResult(merged);
       setSpacingM(Number(res.optimized_params?.base_spacing_m ?? spacingM));
@@ -206,6 +211,22 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
       <div className="field-row">
         <div className="field-head"><span>Tiempo de Ciclo Objetivo</span><span>{cycleS.toFixed(1)} s</span></div>
         <input type="range" min={1.4} max={5.0} step={0.1} value={cycleS} onChange={(e) => setCycleS(Number(e.target.value))} />
+      </div>
+
+      <div className="field-row">
+        <div className="field-head"><span>Arquitectura CAD del Brazo</span></div>
+        <select
+          className="input-select"
+          style={{ width: "100%", padding: "6px 8px", fontSize: 11 }}
+          value={linkStyle}
+          onChange={(e) => setLinkStyle(e.target.value)}
+        >
+          <option value="auto">Auto (Dominio)</option>
+          <option value="hollow_cobot">Cobot Hueco</option>
+          <option value="organic_ibeam">Viga I Orgánica</option>
+          <option value="rounded_truss">Celosía Biónica</option>
+          <option value="tapered_solid">Sólido Industrial</option>
+        </select>
       </div>
 
       <button

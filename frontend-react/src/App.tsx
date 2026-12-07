@@ -2859,6 +2859,7 @@ export default function App() {
               }
               frames={workcellRes?.frames || []}
               conveyor={workcellRes?.conveyor}
+              armMeshUrl={workcellRes?.arm_mesh_url ?? null}
               playing={workcellPlaying}
               speed={workcellSpeed}
               minClearanceMm={workcellRes?.min_clearance_req_mm ?? workcellRes?.min_clearance_required_mm ?? 40}

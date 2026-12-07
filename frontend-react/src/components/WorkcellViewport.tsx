@@ -1,7 +1,8 @@
-import React, { useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { ContactShadows, Grid, Line, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 export interface WorkcellArmMeta {
   id: string | number;
@@ -46,18 +47,75 @@ export interface WorkcellFrame {
 
 const ARM_COLORS = ["#0ea5e9", "#22c55e", "#f59e0b", "#a855f7"];
 
+interface CadArmTemplates {
+  pedestal: THREE.Object3D | null;
+  j0Turret: THREE.Object3D | null;
+  j1Upper: THREE.Object3D | null;
+  j1Accent: THREE.Object3D | null;
+  j2Forearm: THREE.Object3D | null;
+  j2Accent: THREE.Object3D | null;
+  j3WristRoll: THREE.Object3D | null;
+  j3Accent: THREE.Object3D | null;
+  j4WristPitch: THREE.Object3D | null;
+  j5Tool: THREE.Object3D | null;
+}
+
+function cloneCadNode(template: THREE.Object3D | null, accentColor?: string): THREE.Object3D | null {
+  if (!template) return null;
+  const cloned = template.clone(true);
+  cloned.position.set(0, 0, 0);
+  cloned.rotation.set(0, 0, 0);
+  cloned.scale.set(1, 1, 1);
+  cloned.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      if (accentColor && obj.material) {
+        const applyTint = (mat: THREE.Material) => {
+          const m = mat.clone();
+          if ("color" in m && m.color instanceof THREE.Color) {
+            m.color.set(accentColor);
+          }
+          return m;
+        };
+        obj.material = Array.isArray(obj.material)
+          ? obj.material.map(applyTint)
+          : applyTint(obj.material);
+      }
+    }
+  });
+  return cloned;
+}
+
 const ArticulatedArmRig: React.FC<{
   meta: WorkcellArmMeta;
   color: string;
   jointsRef: React.MutableRefObject<number[][]>;
   armIndex: number;
-}> = ({ meta, color, jointsRef, armIndex }) => {
+  cadTemplates: CadArmTemplates | null;
+}> = ({ meta, color, jointsRef, armIndex, cadTemplates }) => {
   const j0Ref = useRef<THREE.Group>(null);
   const j1Ref = useRef<THREE.Group>(null);
   const j2Ref = useRef<THREE.Group>(null);
   const j3Ref = useRef<THREE.Group>(null);
   const j4Ref = useRef<THREE.Group>(null);
   const j5Ref = useRef<THREE.Group>(null);
+
+  const cadNodes = useMemo(() => {
+    if (!cadTemplates) return null;
+    return {
+      pedestal: cloneCadNode(cadTemplates.pedestal),
+      j0Turret: cloneCadNode(cadTemplates.j0Turret),
+      j1Upper: cloneCadNode(cadTemplates.j1Upper),
+      j1Accent: cloneCadNode(cadTemplates.j1Accent, color),
+      j2Forearm: cloneCadNode(cadTemplates.j2Forearm),
+      j2Accent: cloneCadNode(cadTemplates.j2Accent, color),
+      j3WristRoll: cloneCadNode(cadTemplates.j3WristRoll),
+      j3Accent: cloneCadNode(cadTemplates.j3Accent, color),
+      j4WristPitch: cloneCadNode(cadTemplates.j4WristPitch),
+      j5Tool: cloneCadNode(cadTemplates.j5Tool),
+    };
+  }, [cadTemplates, color]);
 
   useFrame(() => {
     const q = jointsRef.current[armIndex];
@@ -94,67 +152,109 @@ const ArticulatedArmRig: React.FC<{
       </mesh>
 
       {/* Base pedestal */}
-      <mesh position={[0, pedestalH * 0.5, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.068 * scale, 0.078 * scale, pedestalH, 24]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.65} roughness={0.35} />
-      </mesh>
+      {cadNodes?.pedestal ? (
+        <primitive object={cadNodes.pedestal} />
+      ) : (
+        <mesh position={[0, pedestalH * 0.5, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.068 * scale, 0.078 * scale, pedestalH, 24]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.65} roughness={0.35} />
+        </mesh>
+      )}
 
       {/* J0 Base Yaw (+Z in MuJoCo -> +Y in Three.js) */}
       <group ref={j0Ref} position={[0, pedestalH, 0]}>
-        <mesh position={[0, baseH * 0.5, 0]} castShadow>
-          <cylinderGeometry args={[0.056 * scale, 0.062 * scale, baseH, 20]} />
-          <meshStandardMaterial color="#334155" metalness={0.55} roughness={0.32} />
-        </mesh>
+        {cadNodes?.j0Turret ? (
+          <primitive object={cadNodes.j0Turret} />
+        ) : (
+          <mesh position={[0, baseH * 0.5, 0]} castShadow>
+            <cylinderGeometry args={[0.056 * scale, 0.062 * scale, baseH, 20]} />
+            <meshStandardMaterial color="#334155" metalness={0.55} roughness={0.32} />
+          </mesh>
+        )}
 
         {/* J1 Shoulder Pitch (+Y in MuJoCo -> -Z in Three.js) */}
         <group ref={j1Ref} position={[0, baseH, 0]}>
-          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.044 * scale, 0.044 * scale, 0.085 * scale, 20]} />
-            <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
-          </mesh>
-          <mesh position={[0, meta.L1 * 0.5, 0]} castShadow>
-            <boxGeometry args={[0.052 * scale, meta.L1, 0.048 * scale]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.35} roughness={0.4} />
-          </mesh>
+          {cadNodes?.j1Upper ? (
+            <>
+              <primitive object={cadNodes.j1Upper} />
+              {cadNodes.j1Accent && <primitive object={cadNodes.j1Accent} />}
+            </>
+          ) : (
+            <>
+              <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <cylinderGeometry args={[0.044 * scale, 0.044 * scale, 0.085 * scale, 20]} />
+                <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
+              </mesh>
+              <mesh position={[0, meta.L1 * 0.5, 0]} castShadow>
+                <boxGeometry args={[0.052 * scale, meta.L1, 0.048 * scale]} />
+                <meshStandardMaterial color="#cbd5e1" metalness={0.35} roughness={0.4} />
+              </mesh>
+            </>
+          )}
 
           {/* J2 Elbow Pitch (+Y in MuJoCo -> -Z in Three.js) */}
           <group ref={j2Ref} position={[0, meta.L1, 0]}>
-            <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-              <cylinderGeometry args={[0.036 * scale, 0.036 * scale, 0.072 * scale, 20]} />
-              <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
-            </mesh>
-            <mesh position={[0, meta.L2 * 0.5, 0]} castShadow>
-              <boxGeometry args={[0.042 * scale, meta.L2, 0.038 * scale]} />
-              <meshStandardMaterial color="#94a3b8" metalness={0.4} roughness={0.38} />
-            </mesh>
+            {cadNodes?.j2Forearm ? (
+              <>
+                <primitive object={cadNodes.j2Forearm} />
+                {cadNodes.j2Accent && <primitive object={cadNodes.j2Accent} />}
+              </>
+            ) : (
+              <>
+                <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+                  <cylinderGeometry args={[0.036 * scale, 0.036 * scale, 0.072 * scale, 20]} />
+                  <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
+                </mesh>
+                <mesh position={[0, meta.L2 * 0.5, 0]} castShadow>
+                  <boxGeometry args={[0.042 * scale, meta.L2, 0.038 * scale]} />
+                  <meshStandardMaterial color="#94a3b8" metalness={0.4} roughness={0.38} />
+                </mesh>
+              </>
+            )}
 
             {/* J3 Wrist Roll (+Z in MuJoCo -> +Y in Three.js) */}
             <group ref={j3Ref} position={[0, meta.L2, 0]}>
-              <mesh position={[0, l3a * 0.5, 0]} castShadow>
-                <cylinderGeometry args={[0.024 * scale, 0.028 * scale, l3a, 16]} />
-                <meshStandardMaterial color={color} metalness={0.6} roughness={0.28} />
-              </mesh>
+              {cadNodes?.j3WristRoll ? (
+                <>
+                  <primitive object={cadNodes.j3WristRoll} />
+                  {cadNodes.j3Accent && <primitive object={cadNodes.j3Accent} />}
+                </>
+              ) : (
+                <mesh position={[0, l3a * 0.5, 0]} castShadow>
+                  <cylinderGeometry args={[0.024 * scale, 0.028 * scale, l3a, 16]} />
+                  <meshStandardMaterial color={color} metalness={0.6} roughness={0.28} />
+                </mesh>
+              )}
 
               {/* J4 Wrist Pitch (+Y in MuJoCo -> -Z in Three.js) */}
               <group ref={j4Ref} position={[0, l3a, 0]}>
-                <mesh position={[0, l3b * 0.5, 0]} castShadow>
-                  <cylinderGeometry args={[0.020 * scale, 0.024 * scale, l3b, 16]} />
-                  <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.25} />
-                </mesh>
+                {cadNodes?.j4WristPitch ? (
+                  <primitive object={cadNodes.j4WristPitch} />
+                ) : (
+                  <mesh position={[0, l3b * 0.5, 0]} castShadow>
+                    <cylinderGeometry args={[0.020 * scale, 0.024 * scale, l3b, 16]} />
+                    <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.25} />
+                  </mesh>
+                )}
 
                 {/* J5 Tool Yaw + End Effector (+Z in MuJoCo -> +Y in Three.js) */}
                 <group ref={j5Ref} position={[0, l3b, 0]}>
-                  <mesh position={[0, 0.018, 0]} castShadow>
-                    <sphereGeometry args={[0.021 * scale, 16, 16]} />
-                    <meshStandardMaterial color="#ef4444" metalness={0.55} roughness={0.25} />
-                  </mesh>
-                  {/* Gripper fingers / TCP tip marker at exact eeOffset */}
-                  <mesh position={[0, eeOffset * 0.65, 0]} castShadow>
-                    <cylinderGeometry args={[0.008 * scale, 0.014 * scale, eeOffset * 0.7, 12]} />
-                    <meshStandardMaterial color="#e2e8f0" metalness={0.7} roughness={0.2} />
-                  </mesh>
+                  {cadNodes?.j5Tool ? (
+                    <primitive object={cadNodes.j5Tool} />
+                  ) : (
+                    <>
+                      <mesh position={[0, 0.018, 0]} castShadow>
+                        <sphereGeometry args={[0.021 * scale, 16, 16]} />
+                        <meshStandardMaterial color="#ef4444" metalness={0.55} roughness={0.25} />
+                      </mesh>
+                      <mesh position={[0, eeOffset * 0.65, 0]} castShadow>
+                        <cylinderGeometry args={[0.008 * scale, 0.014 * scale, eeOffset * 0.7, 12]} />
+                        <meshStandardMaterial color="#e2e8f0" metalness={0.7} roughness={0.2} />
+                      </mesh>
+                    </>
+                  )}
                   <mesh position={[0, eeOffset, 0]}>
-                    <sphereGeometry args={[0.01, 10, 10]} />
+                    <sphereGeometry args={[0.008, 10, 10]} />
                     <meshBasicMaterial color="#facc15" />
                   </mesh>
                 </group>
@@ -171,17 +271,54 @@ const WorkcellSceneContent: React.FC<{
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
   conveyor?: WorkcellConveyorMeta | null;
+  armMeshUrl?: string | null;
   playing: boolean;
   speed: number;
   minClearanceMm: number;
   onLiveStats?: (t: number, dMinMm: number) => void;
-}> = ({ armsMeta, frames, conveyor, playing, speed, minClearanceMm, onLiveStats }) => {
+}> = ({ armsMeta, frames, conveyor, armMeshUrl, playing, speed, minClearanceMm, onLiveStats }) => {
   const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
   const workpieceRef = useRef<THREE.Mesh>(null);
   const timeRef = useRef<number>(0);
   const lastReportRef = useRef<number>(0);
-  const [laserPts, setLaserPts] = React.useState<[[number, number, number], [number, number, number]] | null>(null);
-  const [laserColor, setLaserColor] = React.useState<string>("#22c55e");
+  const [laserPts, setLaserPts] = useState<[[number, number, number], [number, number, number]] | null>(null);
+  const [laserColor, setLaserColor] = useState<string>("#22c55e");
+  const [cadTemplates, setCadTemplates] = useState<CadArmTemplates | null>(null);
+
+  useEffect(() => {
+    if (!armMeshUrl) {
+      setCadTemplates(null);
+      return;
+    }
+    let active = true;
+    const loader = new GLTFLoader();
+    loader.load(
+      armMeshUrl,
+      (gltf) => {
+        if (!active) return;
+        const root = gltf.scene;
+        setCadTemplates({
+          pedestal: root.getObjectByName("node_pedestal") ?? null,
+          j0Turret: root.getObjectByName("node_j0_turret") ?? null,
+          j1Upper: root.getObjectByName("node_j1_upper") ?? null,
+          j1Accent: root.getObjectByName("node_j1_accent") ?? null,
+          j2Forearm: root.getObjectByName("node_j2_forearm") ?? null,
+          j2Accent: root.getObjectByName("node_j2_accent") ?? null,
+          j3WristRoll: root.getObjectByName("node_j3_wrist_roll") ?? null,
+          j3Accent: root.getObjectByName("node_j3_accent") ?? null,
+          j4WristPitch: root.getObjectByName("node_j4_wrist_pitch") ?? null,
+          j5Tool: root.getObjectByName("node_j5_tool") ?? null,
+        });
+      },
+      undefined,
+      () => {
+        if (active) setCadTemplates(null);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [armMeshUrl]);
 
   const duration = useMemo(() => {
     if (!frames.length) return 1.0;
@@ -287,7 +424,14 @@ const WorkcellSceneContent: React.FC<{
 
       {/* 1..4 Articulated 6-DOF Arms */}
       {armsMeta.map((m, i) => (
-        <ArticulatedArmRig key={String(m.id)} meta={m} color={ARM_COLORS[i % ARM_COLORS.length]} jointsRef={jointsRef} armIndex={i} />
+        <ArticulatedArmRig
+          key={String(m.id)}
+          meta={m}
+          color={ARM_COLORS[i % ARM_COLORS.length]}
+          jointsRef={jointsRef}
+          armIndex={i}
+          cadTemplates={cadTemplates}
+        />
       ))}
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
@@ -302,6 +446,7 @@ export interface WorkcellViewportProps {
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
   conveyor?: WorkcellConveyorMeta | null;
+  armMeshUrl?: string | null;
   playing: boolean;
   speed: number;
   minClearanceMm: number;
@@ -313,14 +458,15 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
   armsMeta,
   frames,
   conveyor,
+  armMeshUrl,
   playing,
   speed,
   minClearanceMm,
   title,
   subtitle,
 }) => {
-  const [liveT, setLiveT] = React.useState(0);
-  const [liveD, setLiveD] = React.useState(0);
+  const [liveT, setLiveT] = useState(0);
+  const [liveD, setLiveD] = useState(0);
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100%", background: "#090d14" }}>
@@ -337,6 +483,7 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
           armsMeta={armsMeta}
           frames={frames}
           conveyor={conveyor}
+          armMeshUrl={armMeshUrl}
           playing={playing}
           speed={speed}
           minClearanceMm={minClearanceMm}

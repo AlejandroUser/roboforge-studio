@@ -5,11 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..cad.exporter import get_export_dir
+from ..cad.workcell_arm_mesh import build_workcell_arm_glb
 from ..physics.arm_workcell_domains import WORKCELL_DOMAINS
 from ..physics.arm_workcell_optimizer import optimize_workcell
 from ..physics.arm_workcell_sim import run_workcell_mujoco_sim
@@ -27,6 +30,7 @@ class WorkcellSimulateRequest(BaseModel):
     phase_offsets: list[float] | None = Field(default=None)
     base_y_offsets: list[float] | None = Field(default=None)
     speed_scale: float = Field(default=1.0, ge=0.25, le=2.5)
+    link_style: str = Field(default="auto")
 
 
 class WorkcellOptimizeRequest(BaseModel):
@@ -37,11 +41,64 @@ class WorkcellOptimizeRequest(BaseModel):
     base_spacing_m: float | None = Field(default=None, ge=0.25, le=2.5)
     cycle_time_s: float | None = Field(default=None, ge=0.8, le=12.0)
     phase_offsets: list[float] | None = Field(default=None)
+    link_style: str = Field(default="auto")
 
 
 def _workcell_hash(prefix: str, payload: dict[str, Any]) -> str:
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(f"wc25:{prefix}:{blob}".encode("utf-8")).hexdigest()[:16]
+
+
+def _prewarm_and_build_arm_mesh_url(
+    domain_id: str,
+    arms_meta: list[dict[str, Any]],
+    link_style: str = "auto",
+) -> str | None:
+    if not arms_meta:
+        return None
+    m0 = arms_meta[0]
+    L1 = float(m0.get("L1", 0.34))
+    L2 = float(m0.get("L2", 0.30))
+    L3 = float(m0.get("L3", 0.12))
+    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    pedestal_h = float(m0.get("pedestal_h", 0.22 * scale))
+    base_h = float(m0.get("base_h", 0.08))
+    l3a = float(m0.get("l3a", L3 * 0.45))
+    l3b = float(m0.get("l3b", L3 * 0.55))
+    ee_offset = float(m0.get("ee_offset", 0.065))
+    style = link_style or "auto"
+
+    try:
+        build_workcell_arm_glb(
+            domain_id=domain_id,
+            L1=L1,
+            L2=L2,
+            L3=L3,
+            pedestal_h=pedestal_h,
+            base_h=base_h,
+            l3a=l3a,
+            l3b=l3b,
+            ee_offset=ee_offset,
+            link_style=style,
+        )
+    except Exception:
+        return None
+
+    qs = urlencode(
+        {
+            "domain_id": domain_id,
+            "L1": f"{L1:.4f}",
+            "L2": f"{L2:.4f}",
+            "L3": f"{L3:.4f}",
+            "pedestal_h": f"{pedestal_h:.4f}",
+            "base_h": f"{base_h:.4f}",
+            "l3a": f"{l3a:.4f}",
+            "l3b": f"{l3b:.4f}",
+            "ee_offset": f"{ee_offset:.4f}",
+            "link_style": style,
+        }
+    )
+    return f"/api/workcell/arm-mesh?{qs}"
 
 
 @router.get("/domains")
@@ -50,13 +107,50 @@ def list_workcell_domains() -> dict[str, Any]:
     return {"domains": list(WORKCELL_DOMAINS.values())}
 
 
+@router.get("/arm-mesh")
+def get_workcell_arm_mesh(
+    domain_id: str = Query(default="pick_and_place"),
+    L1: float = Query(default=0.34, ge=0.12, le=1.5),
+    L2: float = Query(default=0.30, ge=0.10, le=1.5),
+    L3: float = Query(default=0.12, ge=0.05, le=0.6),
+    pedestal_h: float = Query(default=0.22, ge=0.08, le=1.0),
+    base_h: float = Query(default=0.08, ge=0.04, le=0.4),
+    l3a: float = Query(default=0.054, ge=0.02, le=0.3),
+    l3b: float = Query(default=0.066, ge=0.02, le=0.3),
+    ee_offset: float = Query(default=0.065, ge=0.03, le=0.35),
+    link_style: str = Query(default="auto"),
+) -> FileResponse:
+    """Return cached build123d multi-node CAD `.glb` for the workcell articulated arm."""
+    try:
+        glb_path = build_workcell_arm_glb(
+            domain_id=domain_id,
+            L1=L1,
+            L2=L2,
+            L3=L3,
+            pedestal_h=pedestal_h,
+            base_h=base_h,
+            l3a=l3a,
+            l3b=l3b,
+            ee_offset=ee_offset,
+            link_style=link_style,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error generando malla CAD del brazo: {exc}") from exc
+    return FileResponse(
+        path=str(glb_path),
+        media_type="model/gltf-binary",
+        filename=glb_path.name,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @router.post("/simulate")
 def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
     """Run a closed-loop MuJoCo 4.0 solo or multi-arm chain workcell simulation."""
     design_hash = _workcell_hash("sim", req.model_dump())
     export_dir = get_export_dir(design_hash)
     try:
-        return run_workcell_mujoco_sim(
+        res = run_workcell_mujoco_sim(
             domain_id=req.domain_id,
             n_arms=req.n_arms,
             mode=req.mode,
@@ -69,6 +163,12 @@ def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
             export_dir=export_dir,
             design_hash=design_hash,
         )
+        res["arm_mesh_url"] = _prewarm_and_build_arm_mesh_url(
+            domain_id=res.get("domain_id", req.domain_id),
+            arms_meta=res.get("arms_meta", []),
+            link_style=req.link_style,
+        )
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -81,7 +181,7 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
     design_hash = _workcell_hash("opt", req.model_dump())
     export_dir = get_export_dir(design_hash)
     try:
-        return optimize_workcell(
+        res = optimize_workcell(
             domain_id=req.domain_id,
             n_arms=req.n_arms,
             mode=req.mode,
@@ -92,6 +192,17 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
             export_dir=export_dir,
             design_hash=design_hash,
         )
+        after_meta = (res.get("after") or {}).get("arms_meta", [])
+        domain_key = (res.get("after") or {}).get("domain_id", req.domain_id)
+        arm_mesh_url = _prewarm_and_build_arm_mesh_url(
+            domain_id=domain_key,
+            arms_meta=after_meta,
+            link_style=req.link_style,
+        )
+        res["arm_mesh_url"] = arm_mesh_url
+        if isinstance(res.get("after"), dict):
+            res["after"]["arm_mesh_url"] = arm_mesh_url
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

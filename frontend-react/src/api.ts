@@ -296,6 +296,7 @@ export const api = {
     payload_kg?: number;
     base_spacing_m?: number;
     cycle_time_s?: number;
+    link_style?: string;
   }) =>
     reqJson<import("./components/WorkcellStudioPanel").WorkcellSimResult>("/api/workcell/simulate", {
       method: "POST",
@@ -307,6 +308,9 @@ export const api = {
     n_arms: number;
     mode: string;
     payload_kg?: number;
+    base_spacing_m?: number;
+    cycle_time_s?: number;
+    link_style?: string;
   }) =>
     reqJson<{
       before: import("./components/WorkcellStudioPanel").WorkcellSimResult;
@@ -314,6 +318,7 @@ export const api = {
       improvements: { throughput_gain_pct: number; clearance_gain_mm: number; energy_change_pct: number };
       optimized_params: Record<string, any>;
       mjcf_url?: string | null;
+      arm_mesh_url?: string | null;
     }>("/api/workcell/optimize", {
       method: "POST",
       body: JSON.stringify(body),
