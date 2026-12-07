@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { ContactShadows, Grid, Line, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -40,12 +40,16 @@ export interface WorkcellFrame {
   t: number;
   joints: number[][];
   workpiece: [number, number, number];
+  workpieces?: [number, number, number][];
+  grasp_states?: number[];
   d_min_mm: number;
   d_env_mm?: number;
   min_pair_pts?: [[number, number, number], [number, number, number]] | null;
 }
 
 const ARM_COLORS = ["#0ea5e9", "#22c55e", "#f59e0b", "#a855f7"];
+const WORKPIECE_COLORS = ["#f97316", "#38bdf8", "#34d399", "#c084fc"];
+const WORKPIECE_EMISSIVES = ["#ea580c", "#0284c7", "#059669", "#9333ea"];
 
 interface CadArmTemplates {
   pedestal: THREE.Object3D | null;
@@ -58,6 +62,8 @@ interface CadArmTemplates {
   j3Accent: THREE.Object3D | null;
   j4WristPitch: THREE.Object3D | null;
   j5Tool: THREE.Object3D | null;
+  j5JawL: THREE.Object3D | null;
+  j5JawR: THREE.Object3D | null;
 }
 
 function cloneCadNode(template: THREE.Object3D | null, accentColor?: string): THREE.Object3D | null {
@@ -91,15 +97,21 @@ const ArticulatedArmRig: React.FC<{
   meta: WorkcellArmMeta;
   color: string;
   jointsRef: React.MutableRefObject<number[][]>;
+  graspStatesRef: React.MutableRefObject<number[]>;
   armIndex: number;
   cadTemplates: CadArmTemplates | null;
-}> = ({ meta, color, jointsRef, armIndex, cadTemplates }) => {
+}> = ({ meta, color, jointsRef, graspStatesRef, armIndex, cadTemplates }) => {
   const j0Ref = useRef<THREE.Group>(null);
   const j1Ref = useRef<THREE.Group>(null);
   const j2Ref = useRef<THREE.Group>(null);
   const j3Ref = useRef<THREE.Group>(null);
   const j4Ref = useRef<THREE.Group>(null);
   const j5Ref = useRef<THREE.Group>(null);
+  const jawLRef = useRef<THREE.Group>(null);
+  const jawRRef = useRef<THREE.Group>(null);
+
+  const scale = Math.max(0.75, Math.min(1.85, (meta.L1 + meta.L2) / 0.72));
+  const jawStroke = 0.012 * scale;
 
   const cadNodes = useMemo(() => {
     if (!cadTemplates) return null;
@@ -114,28 +126,35 @@ const ArticulatedArmRig: React.FC<{
       j3Accent: cloneCadNode(cadTemplates.j3Accent, color),
       j4WristPitch: cloneCadNode(cadTemplates.j4WristPitch),
       j5Tool: cloneCadNode(cadTemplates.j5Tool),
+      j5JawL: cloneCadNode(cadTemplates.j5JawL),
+      j5JawR: cloneCadNode(cadTemplates.j5JawR),
     };
   }, [cadTemplates, color]);
 
   useFrame(() => {
     const q = jointsRef.current[armIndex];
-    if (!q || q.length < 6) return;
-    // Exact SO(3) similarity map from MuJoCo Z-up (x, y, z) -> Three.js Y-up (x, z, -y):
-    //   MuJoCo +Z hinge -> Three.js +Y (+q)
-    //   MuJoCo +Y hinge -> Three.js -Z (-q)
-    if (j0Ref.current) j0Ref.current.rotation.y = q[0];
-    if (j1Ref.current) j1Ref.current.rotation.z = -q[1];
-    if (j2Ref.current) j2Ref.current.rotation.z = -q[2];
-    if (j3Ref.current) j3Ref.current.rotation.y = q[3];
-    if (j4Ref.current) j4Ref.current.rotation.z = -q[4];
-    if (j5Ref.current) j5Ref.current.rotation.y = q[5];
+    if (q && q.length >= 6) {
+      // Exact SO(3) similarity map from MuJoCo Z-up (x, y, z) -> Three.js Y-up (x, z, -y):
+      //   MuJoCo +Z hinge -> Three.js +Y (+q)
+      //   MuJoCo +Y hinge -> Three.js -Z (-q)
+      if (j0Ref.current) j0Ref.current.rotation.y = q[0];
+      if (j1Ref.current) j1Ref.current.rotation.z = -q[1];
+      if (j2Ref.current) j2Ref.current.rotation.z = -q[2];
+      if (j3Ref.current) j3Ref.current.rotation.y = q[3];
+      if (j4Ref.current) j4Ref.current.rotation.z = -q[4];
+      if (j5Ref.current) j5Ref.current.rotation.y = q[5];
+    }
+    const g = graspStatesRef.current[armIndex] ?? 0;
+    const targetL = (1 - g) * -jawStroke;
+    const targetR = (1 - g) * jawStroke;
+    if (jawLRef.current) jawLRef.current.position.x += (targetL - jawLRef.current.position.x) * 0.35;
+    if (jawRRef.current) jawRRef.current.position.x += (targetR - jawRRef.current.position.x) * 0.35;
   });
 
   // Exact link offsets matching MJCF body hierarchy
   const px = meta.base_x;
   const py = meta.base_z;
   const pz = -meta.base_y;
-  const scale = Math.max(0.75, Math.min(1.85, (meta.L1 + meta.L2) / 0.72));
   const pedestalH = meta.pedestal_h ?? 0.22 * scale;
   const baseH = meta.base_h ?? 0.08;
   const l3a = meta.l3a ?? meta.L3 * 0.45;
@@ -240,17 +259,41 @@ const ArticulatedArmRig: React.FC<{
                 {/* J5 Tool Yaw + End Effector (+Z in MuJoCo -> +Y in Three.js) */}
                 <group ref={j5Ref} position={[0, l3b, 0]}>
                   {cadNodes?.j5Tool ? (
-                    <primitive object={cadNodes.j5Tool} />
+                    <>
+                      <primitive object={cadNodes.j5Tool} />
+                      {cadNodes.j5JawL && (
+                        <group ref={jawLRef}>
+                          <primitive object={cadNodes.j5JawL} />
+                        </group>
+                      )}
+                      {cadNodes.j5JawR && (
+                        <group ref={jawRRef}>
+                          <primitive object={cadNodes.j5JawR} />
+                        </group>
+                      )}
+                    </>
                   ) : (
                     <>
                       <mesh position={[0, 0.018, 0]} castShadow>
                         <sphereGeometry args={[0.021 * scale, 16, 16]} />
                         <meshStandardMaterial color="#ef4444" metalness={0.55} roughness={0.25} />
                       </mesh>
-                      <mesh position={[0, eeOffset * 0.65, 0]} castShadow>
-                        <cylinderGeometry args={[0.008 * scale, 0.014 * scale, eeOffset * 0.7, 12]} />
+                      <mesh position={[0, eeOffset * 0.52, 0]} castShadow>
+                        <cylinderGeometry args={[0.008 * scale, 0.014 * scale, eeOffset * 0.55, 12]} />
                         <meshStandardMaterial color="#e2e8f0" metalness={0.7} roughness={0.2} />
                       </mesh>
+                      <group ref={jawLRef}>
+                        <mesh position={[-0.014 * scale, eeOffset * 0.88, 0]} castShadow>
+                          <boxGeometry args={[0.007 * scale, 0.032 * scale, 0.014 * scale]} />
+                          <meshStandardMaterial color="#cbd5e1" metalness={0.75} roughness={0.25} />
+                        </mesh>
+                      </group>
+                      <group ref={jawRRef}>
+                        <mesh position={[0.014 * scale, eeOffset * 0.88, 0]} castShadow>
+                          <boxGeometry args={[0.007 * scale, 0.032 * scale, 0.014 * scale]} />
+                          <meshStandardMaterial color="#cbd5e1" metalness={0.75} roughness={0.25} />
+                        </mesh>
+                      </group>
                     </>
                   )}
                   <mesh position={[0, eeOffset, 0]}>
@@ -267,6 +310,30 @@ const ArticulatedArmRig: React.FC<{
   );
 };
 
+const CameraAutoFrame: React.FC<{
+  cellScale: number;
+  targetY: number;
+  targetZ: number;
+}> = ({ cellScale, targetY, targetZ }) => {
+  const { camera } = useThree();
+  const prevScaleRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const prev = prevScaleRef.current;
+    if (prev === null || Math.abs(prev - cellScale) / Math.max(prev, 0.1) > 0.18) {
+      prevScaleRef.current = cellScale;
+      camera.position.set(1.65 * cellScale, 1.35 * cellScale, 1.85 * cellScale);
+      if (camera instanceof THREE.PerspectiveCamera) {
+        camera.far = Math.max(60, 45 * cellScale);
+        camera.updateProjectionMatrix();
+      }
+      camera.lookAt(0, targetY, targetZ);
+    }
+  }, [camera, cellScale, targetY, targetZ]);
+
+  return null;
+};
+
 const WorkcellSceneContent: React.FC<{
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
@@ -278,7 +345,10 @@ const WorkcellSceneContent: React.FC<{
   onLiveStats?: (t: number, dMinMm: number) => void;
 }> = ({ armsMeta, frames, conveyor, armMeshUrl, playing, speed, minClearanceMm, onLiveStats }) => {
   const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
-  const workpieceRef = useRef<THREE.Mesh>(null);
+  const graspStatesRef = useRef<number[]>(armsMeta.map(() => 0));
+  const workpieceRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const beltStripeRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const beltOffsetRef = useRef<number>(0);
   const timeRef = useRef<number>(0);
   const lastReportRef = useRef<number>(0);
   const [laserPts, setLaserPts] = useState<[[number, number, number], [number, number, number]] | null>(null);
@@ -308,6 +378,8 @@ const WorkcellSceneContent: React.FC<{
           j3Accent: root.getObjectByName("node_j3_accent") ?? null,
           j4WristPitch: root.getObjectByName("node_j4_wrist_pitch") ?? null,
           j5Tool: root.getObjectByName("node_j5_tool") ?? null,
+          j5JawL: root.getObjectByName("node_j5_jaw_l") ?? null,
+          j5JawR: root.getObjectByName("node_j5_jaw_r") ?? null,
         });
       },
       undefined,
@@ -325,10 +397,12 @@ const WorkcellSceneContent: React.FC<{
     return Math.max(0.2, frames[frames.length - 1].t);
   }, [frames]);
 
-  // Dynamic conveyor dimensions from backend MJCF metadata (zero hardcoded 0.55/0.56)
+  // Dynamic conveyor dimensions & cell bounding scale for 0.85 m cobots up to 2.7 m OEM robots
   const convGeom = useMemo(() => {
     const xs = armsMeta.map((a) => a.base_x);
     const spanX = xs.length > 1 ? Math.max(...xs) - Math.min(...xs) : 0;
+    const maxReach = armsMeta.length > 0 ? Math.max(...armsMeta.map((a) => a.L1 + a.L2 + a.L3)) : 0.78;
+    const cellScale = Math.max(1.0, (spanX * 0.55 + maxReach) / 1.15);
     const defaultHx = Math.max(0.55, 0.5 * spanX + 0.45);
     const convY = conveyor?.y ?? conveyor?.y_offset_m ?? 0.34;
     const convH = conveyor?.height_m ?? (conveyor?.z !== undefined && conveyor?.hz !== undefined ? conveyor.z + conveyor.hz : 0.36);
@@ -341,10 +415,45 @@ const WorkcellSceneContent: React.FC<{
     const wpSize = conveyor?.workpiece_size_m ?? [0.05, 0.05, 0.035];
     const padR = conveyor?.pad_radius_m ?? 0.09;
     const padH = conveyor?.pad_height_m ?? 0.02;
-    return { convX, convY, convZ, convH, hx, hy, hz, legH, wpSize, padR, padH };
+    const beltLen = Math.max(0.2, hx * 2 - 0.06);
+    const stripeCount = Math.max(6, Math.min(28, Math.round(beltLen / Math.max(0.14, 0.14 * Math.sqrt(cellScale)))));
+    const stripePitch = beltLen / stripeCount;
+    const beltSpeed = conveyor?.speed_ms ?? 0.22;
+    return {
+      convX,
+      convY,
+      convZ,
+      convH,
+      hx,
+      hy,
+      hz,
+      legH,
+      wpSize,
+      padR,
+      padH,
+      spanX,
+      maxReach,
+      cellScale,
+      beltLen,
+      stripeCount,
+      stripePitch,
+      beltSpeed,
+    };
   }, [armsMeta, conveyor]);
 
   useFrame((_, delta) => {
+    // Animate conveyor belt roller stripes when playing
+    if (playing) {
+      beltOffsetRef.current = (beltOffsetRef.current + delta * speed * convGeom.beltSpeed) % convGeom.stripePitch;
+    }
+    const halfBelt = convGeom.beltLen * 0.5;
+    for (let s = 0; s < convGeom.stripeCount; s++) {
+      const mesh = beltStripeRefs.current[s];
+      if (!mesh) continue;
+      const localX = -halfBelt + ((s * convGeom.stripePitch + beltOffsetRef.current) % convGeom.beltLen);
+      mesh.position.x = convGeom.convX + localX;
+    }
+
     if (!frames.length) return;
     if (playing) {
       timeRef.current = (timeRef.current + delta * speed) % duration;
@@ -354,9 +463,21 @@ const WorkcellSceneContent: React.FC<{
     const f = frames[idx];
     if (f) {
       jointsRef.current = f.joints;
-      if (workpieceRef.current && f.workpiece) {
-        workpieceRef.current.position.set(f.workpiece[0], f.workpiece[2], -f.workpiece[1]);
+      graspStatesRef.current = f.grasp_states ?? armsMeta.map(() => 0);
+
+      const wps = f.workpieces && f.workpieces.length > 0 ? f.workpieces : f.workpiece ? [f.workpiece] : [];
+      for (let i = 0; i < armsMeta.length; i++) {
+        const mesh = workpieceRefs.current[i];
+        if (!mesh) continue;
+        const wp = wps[i];
+        if (wp) {
+          mesh.visible = true;
+          mesh.position.set(wp[0], wp[2], -wp[1]);
+        } else {
+          mesh.visible = false;
+        }
       }
+
       if (performance.now() - lastReportRef.current > 120) {
         lastReportRef.current = performance.now();
         onLiveStats?.(f.t, f.d_min_mm);
@@ -376,14 +497,29 @@ const WorkcellSceneContent: React.FC<{
     }
   });
 
+  const gridExtent = Math.ceil(8 * convGeom.cellScale);
+  const gridCell = convGeom.cellScale > 1.8 ? 0.5 : 0.25;
+  const gridSection = convGeom.cellScale > 1.8 ? 2.0 : 1.0;
+  const targetY = Math.max(0.32, convGeom.convH);
+  const targetZ = -convGeom.convY * 0.45;
+  const stripeWidth = Math.max(0.012, convGeom.stripePitch * 0.14);
+
   return (
     <>
+      <CameraAutoFrame cellScale={convGeom.cellScale} targetY={targetY} targetZ={targetZ} />
       <ambientLight intensity={0.55} />
-      <directionalLight position={[2.8, 4.2, 2.5]} intensity={1.35} castShadow />
-      <directionalLight position={[-2.5, 2.5, -2.0]} intensity={0.45} color="#7dd3fc" />
+      <directionalLight position={[2.8 * convGeom.cellScale, 4.2 * convGeom.cellScale, 2.5 * convGeom.cellScale]} intensity={1.35} castShadow />
+      <directionalLight position={[-2.5 * convGeom.cellScale, 2.5 * convGeom.cellScale, -2.0 * convGeom.cellScale]} intensity={0.45} color="#7dd3fc" />
 
-      <Grid args={[8, 8]} cellSize={0.25} sectionSize={1.0} fadeDistance={7} cellColor="#1e293b" sectionColor="#334155" />
-      <ContactShadows position={[0, 0.002, 0]} opacity={0.45} scale={6} blur={1.8} />
+      <Grid
+        args={[gridExtent, gridExtent]}
+        cellSize={gridCell}
+        sectionSize={gridSection}
+        fadeDistance={7.5 * convGeom.cellScale}
+        cellColor="#1e293b"
+        sectionColor="#334155"
+      />
+      <ContactShadows position={[0, 0.002, 0]} opacity={0.45} scale={6 * convGeom.cellScale} blur={1.8} />
 
       {/* Shared Industrial Conveyor Belt (exact MJCF position & dimensions) */}
       <mesh position={[convGeom.convX, convGeom.convZ, -convGeom.convY]} receiveShadow castShadow>
@@ -394,6 +530,26 @@ const WorkcellSceneContent: React.FC<{
         <boxGeometry args={[Math.max(0.2, convGeom.hx * 2 - 0.04), 0.004, Math.max(0.1, convGeom.hy * 2 - 0.04)]} />
         <meshStandardMaterial color="#1e293b" roughness={0.85} />
       </mesh>
+
+      {/* Animated Conveyor Belt Roller / Chevron Stripes */}
+      {Array.from({ length: convGeom.stripeCount }).map((_, s) => (
+        <mesh
+          key={`belt_stripe_${s}`}
+          ref={(el) => {
+            beltStripeRefs.current[s] = el;
+          }}
+          position={[
+            convGeom.convX - convGeom.beltLen * 0.5 + s * convGeom.stripePitch,
+            convGeom.convH + 0.0048,
+            -convGeom.convY,
+          ]}
+          receiveShadow
+        >
+          <boxGeometry args={[stripeWidth, 0.0018, Math.max(0.08, convGeom.hy * 2 - 0.08)]} />
+          <meshStandardMaterial color="#334155" metalness={0.35} roughness={0.65} />
+        </mesh>
+      ))}
+
       {/* Conveyor Support Legs */}
       <mesh position={[convGeom.convX - convGeom.hx + 0.08, convGeom.legH * 0.5, -convGeom.convY]} castShadow>
         <boxGeometry args={[0.08, convGeom.legH, convGeom.hy * 1.7]} />
@@ -412,15 +568,26 @@ const WorkcellSceneContent: React.FC<{
         </mesh>
       ))}
 
-      {/* Physically Coupled Moving Workpiece */}
-      <mesh
-        ref={workpieceRef}
-        position={[convGeom.convX, convGeom.convH + convGeom.wpSize[2] * 0.5 + 0.005, -convGeom.convY]}
-        castShadow
-      >
-        <boxGeometry args={[convGeom.wpSize[0], convGeom.wpSize[2], convGeom.wpSize[1]]} />
-        <meshStandardMaterial color="#f97316" emissive="#ea580c" emissiveIntensity={0.25} roughness={0.35} />
-      </mesh>
+      {/* Physically Coupled Synchronized Multi-Workpieces (up to N = armsMeta.length) */}
+      {armsMeta.map((m, i) => (
+        <mesh
+          key={`wp_${m.id}_${i}`}
+          ref={(el) => {
+            workpieceRefs.current[i] = el;
+          }}
+          position={[m.base_x, convGeom.convH + convGeom.wpSize[2] * 0.5 + 0.005, -convGeom.convY]}
+          castShadow
+        >
+          <boxGeometry args={[convGeom.wpSize[0], convGeom.wpSize[2], convGeom.wpSize[1]]} />
+          <meshStandardMaterial
+            color={WORKPIECE_COLORS[i % WORKPIECE_COLORS.length]}
+            emissive={WORKPIECE_EMISSIVES[i % WORKPIECE_EMISSIVES.length]}
+            emissiveIntensity={0.22}
+            metalness={0.35}
+            roughness={0.32}
+          />
+        </mesh>
+      ))}
 
       {/* 1..4 Articulated 6-DOF Arms */}
       {armsMeta.map((m, i) => (
@@ -429,15 +596,21 @@ const WorkcellSceneContent: React.FC<{
           meta={m}
           color={ARM_COLORS[i % ARM_COLORS.length]}
           jointsRef={jointsRef}
+          graspStatesRef={graspStatesRef}
           armIndex={i}
           cadTemplates={cadTemplates}
         />
       ))}
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
-      {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03} gapSize={0.02} />}
+      {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03 * convGeom.cellScale} gapSize={0.02 * convGeom.cellScale} />}
 
-      <OrbitControls makeDefault target={[0, Math.max(0.32, convGeom.convH), -convGeom.convY * 0.5]} minDistance={0.6} maxDistance={6.5} />
+      <OrbitControls
+        makeDefault
+        target={[0, targetY, targetZ]}
+        minDistance={0.5 * convGeom.cellScale}
+        maxDistance={8.0 * convGeom.cellScale}
+      />
     </>
   );
 };

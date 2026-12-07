@@ -14,6 +14,33 @@ export interface WorkcellDomainInfo {
   default_cycle_s: number;
   min_clearance_mm: number;
   iso15066_required: boolean;
+  is_oem_plant?: boolean;
+  oem_robot?: string;
+  oem_target_pph?: string;
+  oem_safety_std?: string;
+  oem_bottleneck?: string;
+  link_style?: string;
+}
+
+export type WorkcellDomain = WorkcellDomainInfo;
+
+export interface WorkcellPerArmMetric {
+  arm_idx: number;
+  station_role?: string;
+  peak_torque_nm: number;
+  peak_joint_torques_nm?: number[];
+  rms_joint_torques_nm?: number[];
+  thermal_duty_pct?: number;
+  min_manipulability?: number;
+  min_joint_limit_margin_deg?: number;
+  L1?: number;
+  L2?: number;
+  L3?: number;
+  payload_kg?: number;
+  energy_wh?: number;
+  peak_tcp_speed_ms?: number;
+  max_tracking_error_mm?: number;
+  load_index?: number;
 }
 
 export interface WorkcellSimResult {
@@ -21,6 +48,11 @@ export interface WorkcellSimResult {
   domain_name: string;
   n_arms: number;
   mode: string;
+  payload_kg?: number;
+  base_spacing_m?: number;
+  link_style?: string;
+  is_oem_plant?: boolean;
+  oem_robot?: string;
   parts_per_hour: number;
   cycle_time_s: number;
   line_balance_pct: number;
@@ -28,6 +60,12 @@ export interface WorkcellSimResult {
   peak_torque_nm: number;
   rated_torque_nm: number;
   torque_sf: number;
+  max_thermal_duty_pct?: number;
+  thermal_safe?: boolean;
+  min_manipulability?: number;
+  singularity_warning?: boolean;
+  min_joint_limit_margin_deg?: number;
+  per_arm_metrics?: WorkcellPerArmMetric[];
   energy_wh_cycle: number;
   min_interarm_dist_mm: number;
   min_env_clearance_mm?: number;
@@ -50,7 +88,110 @@ export interface WorkcellSimResult {
   } | null;
 }
 
+export type WorkcellResult = WorkcellSimResult;
+
+export interface DesignArmFromWorkcellPayload {
+  L1_mm: number;
+  L2_mm: number;
+  L3_mm: number;
+  payload_kg: number;
+  link_style: string;
+  peak_torque_nm: number;
+  thermal_duty_pct?: number;
+  domain_name: string;
+  scaledNote?: string;
+}
+
+const ICON_MAP: Record<string, string> = {
+  factory: "🏭",
+  cpu: "⚡",
+  boxes: "📦",
+  flame: "🔥",
+  flask: "🧪",
+  satellite: "🛰️",
+  orbit: "🛰️",
+};
+
+function formatDomainIcon(icon: string): string {
+  if (!icon) return "🤖";
+  return ICON_MAP[icon.toLowerCase()] ?? icon;
+}
+
+const VALID_LINK_STYLES = new Set(["hollow_cobot", "organic_ibeam", "rounded_truss", "tapered_solid"]);
+
 const FALLBACK_DOMAINS: WorkcellDomainInfo[] = [
+  {
+    id: "plant_biw_fanuc_r2000",
+    name: "Automotriz BIW — FANUC R-2000iC/210F",
+    subtitle: "Soldadura por puntos en carrocería BIW (4 robots coordinados)",
+    icon: "🏭",
+    is_oem_plant: true,
+    oem_robot: "FANUC R-2000iC/210F",
+    oem_target_pph: "45–60 JPH",
+    oem_safety_std: "ISO 10218-1/2 + DCS",
+    link_style: "tapered_solid",
+    default_n_arms: 4,
+    default_payload_kg: 120.0,
+    payload_kg: 120.0,
+    default_spacing_m: 2.6,
+    default_cycle_s: 3.2,
+    min_clearance_mm: 120,
+    iso15066_required: false,
+  },
+  {
+    id: "plant_smt_abb_irb1200",
+    name: "Electrónica SMT — ABB IRB 1200-5/0.9",
+    subtitle: "Ensamble SMT de alta cadencia + ESD",
+    icon: "⚡",
+    is_oem_plant: true,
+    oem_robot: "ABB IRB 1200-5/0.9",
+    oem_target_pph: "600–1,200 PPH",
+    oem_safety_std: "ISO 10218-1/2 + ESD",
+    link_style: "organic_ibeam",
+    default_n_arms: 3,
+    default_payload_kg: 2.0,
+    payload_kg: 2.0,
+    default_spacing_m: 0.95,
+    default_cycle_s: 3.2,
+    min_clearance_mm: 60,
+    iso15066_required: false,
+  },
+  {
+    id: "plant_pallet_kuka_kr210",
+    name: "Paletizado Pesado — KUKA KR 210 R2700-2",
+    subtitle: "Paletizado 2.7 m alcance + SafeOperation",
+    icon: "📦",
+    is_oem_plant: true,
+    oem_robot: "KUKA KR 210 R2700-2",
+    oem_target_pph: "720–900 CPH",
+    oem_safety_std: "ISO 10218-1/2 + SafeOperation",
+    link_style: "tapered_solid",
+    default_n_arms: 2,
+    default_payload_kg: 40.0,
+    payload_kg: 40.0,
+    default_spacing_m: 3.1,
+    default_cycle_s: 4.5,
+    min_clearance_mm: 150,
+    iso15066_required: false,
+  },
+  {
+    id: "plant_pharma_ur5e",
+    name: "Farmacéutica Cobot — UR5e (ISO/TS 15066)",
+    subtitle: "Línea aséptica ISO Class 5 colaborativa",
+    icon: "🧪",
+    is_oem_plant: true,
+    oem_robot: "Universal Robots UR5e",
+    oem_target_pph: "1,440–3,000 PPH",
+    oem_safety_std: "ISO/TS 15066 + ISO Class 5",
+    link_style: "hollow_cobot",
+    default_n_arms: 3,
+    default_payload_kg: 1.5,
+    payload_kg: 1.5,
+    default_spacing_m: 1.05,
+    default_cycle_s: 4.8,
+    min_clearance_mm: 80,
+    iso15066_required: true,
+  },
   { id: "pick_and_place", name: "Pick-and-Place / Electrónica", subtitle: "Alta velocidad · Banda sincronizada", icon: "⚡", default_n_arms: 3, default_payload_kg: 0.8, payload_kg: 0.8, default_spacing_m: 0.48, default_cycle_s: 2.4, min_clearance_mm: 40, iso15066_required: false },
   { id: "palletizing", name: "Paletizado / Logística", subtitle: "Carga pesada 12 kg · Zona compartida", icon: "📦", default_n_arms: 3, default_payload_kg: 12.0, payload_kg: 12.0, default_spacing_m: 0.86, default_cycle_s: 3.4, min_clearance_mm: 80, iso15066_required: false },
   { id: "welding", name: "Soldadura / Sellado Sincronizado", subtitle: "Velocidad TCP constante ±2%", icon: "🔥", default_n_arms: 3, default_payload_kg: 3.5, payload_kg: 3.5, default_spacing_m: 0.78, default_cycle_s: 3.4, min_clearance_mm: 50, iso15066_required: false },
@@ -94,12 +235,24 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
       .catch(() => {});
   }, []);
 
+  const oemDomains = domains.filter((d) => Boolean(d.is_oem_plant));
+  const genericDomains = domains.filter((d) => !d.is_oem_plant);
+  const activeDomain = domains.find((d) => d.id === domainId);
+  const isOemSelected = Boolean(activeDomain?.is_oem_plant);
+
+  const maxPayloadKg = Math.max(30, isOemSelected ? 210 : 30, Math.ceil(payloadKg));
+  const payloadStep = maxPayloadKg > 50 ? 1.0 : 0.2;
+  const maxSpacingM = Math.max(1.25, isOemSelected ? 4.0 : 1.25, Number((spacingM + 0.2).toFixed(2)));
+  const spacingStep = maxSpacingM > 2.0 ? 0.05 : 0.02;
+  const maxCycleS = Math.max(5.0, isOemSelected ? 8.0 : 5.0, Number((cycleS + 0.5).toFixed(1)));
+
   const selectDomain = (d: WorkcellDomainInfo) => {
     setDomainId(d.id);
     setNArms(d.default_n_arms ?? 3);
     setPayloadKg(d.default_payload_kg ?? d.payload_kg ?? 1.0);
     setSpacingM(d.default_spacing_m ?? 0.56);
     setCycleS(d.default_cycle_s ?? 2.6);
+    setLinkStyle(d.link_style && VALID_LINK_STYLES.has(d.link_style) ? d.link_style : "auto");
   };
 
   const runSim = async () => {
@@ -130,7 +283,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     setBusy("opt");
     onStatus?.(`Optimizando layout (x,y) + desfases + ciclo en MuJoCo 4.0 (${nArms} brazos)...`);
     try {
-      const res = await (api.optimizeWorkcell as (body: Record<string, unknown>) => ReturnType<typeof api.optimizeWorkcell>)({
+      const res = await api.optimizeWorkcell({
         domain_id: domainId,
         n_arms: nArms,
         mode: nArms === 1 ? "solo" : "chain_sequential",
@@ -162,7 +315,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v25.0</span>
+        <span className="badge-tag">v26.0</span>
       </div>
 
       <div className="field-row">
@@ -182,35 +335,99 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 4, marginBottom: 10 }}>
-        {domains.map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            className={`btn-tool ${domainId === d.id ? "active" : ""}`}
-            style={{ padding: "6px 8px", textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-            onClick={() => selectDomain(d)}
-          >
-            <strong style={{ fontSize: 11 }}>{d.icon} {d.name}</strong>
-          </button>
-        ))}
+      {oemDomains.length > 0 && (
+        <div style={{ marginBottom: 10 }}>
+          <div className="field-head" style={{ marginBottom: 4 }}>
+            <span style={{ color: "#facc15", fontWeight: 700 }}>🏭 Plantas Industriales Reales (OEM)</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 4 }}>
+            {oemDomains.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                className={`btn-tool ${domainId === d.id ? "active" : ""}`}
+                style={{
+                  padding: "6px 8px",
+                  textAlign: "left",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                  borderColor: domainId === d.id ? "rgba(250, 204, 21, 0.65)" : undefined,
+                }}
+                onClick={() => selectDomain(d)}
+                title={d.oem_bottleneck || d.subtitle}
+              >
+                <strong style={{ fontSize: 11 }}>
+                  {formatDomainIcon(d.icon)} {d.name}
+                </strong>
+                {(d.oem_target_pph || d.oem_safety_std) && (
+                  <small style={{ fontSize: 9.5, opacity: 0.78 }}>
+                    {[d.oem_target_pph, d.oem_safety_std].filter(Boolean).join(" · ")}
+                  </small>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div style={{ marginBottom: 10 }}>
+        <div className="field-head" style={{ marginBottom: 4 }}>
+          <span>Dominios Genéricos</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 4 }}>
+          {genericDomains.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              className={`btn-tool ${domainId === d.id ? "active" : ""}`}
+              style={{ padding: "6px 8px", textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center" }}
+              onClick={() => selectDomain(d)}
+            >
+              <strong style={{ fontSize: 11 }}>
+                {formatDomainIcon(d.icon)} {d.name}
+              </strong>
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="field-row">
         <div className="field-head"><span>Carga Útil</span><span>{payloadKg.toFixed(1)} kg</span></div>
-        <input type="range" min={0.2} max={30} step={0.2} value={payloadKg} onChange={(e) => setPayloadKg(Number(e.target.value))} />
+        <input
+          type="range"
+          min={0.2}
+          max={maxPayloadKg}
+          step={payloadStep}
+          value={payloadKg}
+          onChange={(e) => setPayloadKg(Number(e.target.value))}
+        />
       </div>
 
       {nArms > 1 && (
         <div className="field-row">
           <div className="field-head"><span>Separación entre Bases</span><span>{(spacingM * 1000).toFixed(0)} mm</span></div>
-          <input type="range" min={0.35} max={1.25} step={0.02} value={spacingM} onChange={(e) => setSpacingM(Number(e.target.value))} />
+          <input
+            type="range"
+            min={0.35}
+            max={maxSpacingM}
+            step={spacingStep}
+            value={spacingM}
+            onChange={(e) => setSpacingM(Number(e.target.value))}
+          />
         </div>
       )}
 
       <div className="field-row">
         <div className="field-head"><span>Tiempo de Ciclo Objetivo</span><span>{cycleS.toFixed(1)} s</span></div>
-        <input type="range" min={1.4} max={5.0} step={0.1} value={cycleS} onChange={(e) => setCycleS(Number(e.target.value))} />
+        <input
+          type="range"
+          min={1.4}
+          max={maxCycleS}
+          step={0.1}
+          value={cycleS}
+          onChange={(e) => setCycleS(Number(e.target.value))}
+        />
       </div>
 
       <div className="field-row">
@@ -263,19 +480,31 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
   );
 };
 
-export const WorkcellInspector: React.FC<{ result: WorkcellSimResult | null }> = ({ result }) => {
+export interface WorkcellInspectorProps {
+  result: WorkcellSimResult | null;
+  onDesignArmFromWorkcell?: (payload: DesignArmFromWorkcellPayload) => void;
+  onStatus?: (msg: string, err?: boolean) => void;
+}
+
+export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
+  result,
+  onDesignArmFromWorkcell,
+  onStatus,
+}) => {
+  const [exportingRos2, setExportingRos2] = useState(false);
+
   if (!result) {
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v25.0</strong>
+          <strong>🏭 Simulador Multi-Brazo v26.0</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
-          Elige <strong>Solitario (1)</strong> o <strong>Cadena (2–4 brazos)</strong>, selecciona cualquiera de las{" "}
-          <strong>6 áreas industriales</strong> y pulsa <strong>▶ Simular Célula</strong> o{" "}
-          <strong>⚡ Auto-Optimizar</strong> para calcular productividad (`parts/hr`), colisiones exactas (`mj_geomDistance`),
-          torque real y seguridad **ISO/TS 15066**.
+          Elige <strong>Solitario (1)</strong> o <strong>Cadena (2–4 brazos)</strong>, selecciona una{" "}
+          <strong>Planta Industrial OEM</strong> (FANUC, ABB, KUKA, UR5e) o un dominio genérico y pulsa{" "}
+          <strong>▶ Simular Célula</strong> o <strong>⚡ Auto-Optimizar</strong> para calcular productividad (`parts/hr`),
+          térmico RMS 24/7, manipulabilidad `w(q)`, colisiones exactas (`mj_geomDistance`) y seguridad **ISO/TS 15066**.
         </div>
       </div>
     );
@@ -283,6 +512,93 @@ export const WorkcellInspector: React.FC<{ result: WorkcellSimResult | null }> =
 
   const reqClearanceMm = result.min_clearance_req_mm ?? result.min_clearance_required_mm ?? 40;
   const clearanceOk = result.collision_events === 0 && result.min_interarm_dist_mm >= reqClearanceMm;
+
+  const thermalPct = result.max_thermal_duty_pct;
+  const thermalCls =
+    thermalPct === undefined ? "" : thermalPct <= 85 ? "good" : thermalPct <= 100 ? "warn" : "bad";
+
+  const minManip = result.min_manipulability;
+  const manipCls = result.singularity_warning ? "bad" : "good";
+
+  const minMarginDeg = result.min_joint_limit_margin_deg;
+  const marginCls =
+    minMarginDeg === undefined ? "" : minMarginDeg >= 10 ? "good" : minMarginDeg >= 3 ? "warn" : "bad";
+
+  const handleDesignArm = () => {
+    if (!onDesignArmFromWorkcell) return;
+    const bnIdx = Math.max(0, result.bottleneck_arm_idx ?? 0);
+    const armMetric = result.per_arm_metrics?.[bnIdx] ?? result.per_arm_metrics?.[0];
+    const armMeta = result.arms_meta?.[bnIdx] ?? result.arms_meta?.[0];
+
+    const rawL1 = Math.round(((armMetric?.L1 ?? armMeta?.L1 ?? 0.34) as number) * 1000);
+    const rawL2 = Math.round(((armMetric?.L2 ?? armMeta?.L2 ?? 0.30) as number) * 1000);
+    const rawL3 = Math.round(((armMetric?.L3 ?? armMeta?.L3 ?? 0.12) as number) * 1000);
+
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    let L1_mm = rawL1;
+    let L2_mm = rawL2;
+    let L3_mm = rawL3;
+    let scaledNote: string | undefined;
+
+    const maxSeg = Math.max(rawL1, rawL2);
+    if (maxSeg > 450) {
+      const ratio = 450 / maxSeg;
+      L1_mm = clamp(Math.round(rawL1 * ratio), 120, 450);
+      L2_mm = clamp(Math.round(rawL2 * ratio), 120, 450);
+      L3_mm = clamp(Math.round(rawL3 * ratio), 55, 140);
+      scaledNote = `escala proporcional 1:${(1 / ratio).toFixed(2)} desde ${rawL1}/${rawL2} mm`;
+    } else {
+      L1_mm = clamp(rawL1, 120, 450);
+      L2_mm = clamp(rawL2, 120, 450);
+      L3_mm = clamp(rawL3, 55, 140);
+    }
+
+    const payload_kg = armMetric?.payload_kg ?? result.payload_kg ?? 1.0;
+    const rawStyle = result.link_style || "tapered_solid";
+    const link_style = VALID_LINK_STYLES.has(rawStyle) ? rawStyle : "tapered_solid";
+
+    onDesignArmFromWorkcell({
+      L1_mm,
+      L2_mm,
+      L3_mm,
+      payload_kg,
+      link_style,
+      peak_torque_nm: armMetric?.peak_torque_nm ?? result.peak_torque_nm,
+      thermal_duty_pct: armMetric?.thermal_duty_pct ?? result.max_thermal_duty_pct,
+      domain_name: result.domain_name,
+      scaledNote,
+    });
+  };
+
+  const handleExportRos2 = async () => {
+    setExportingRos2(true);
+    onStatus?.(`Empaquetando célula ROS 2 / MoveIt 2 (${result.n_arms} brazos)...`);
+    try {
+      const blob = await api.exportWorkcellRos2Zip({
+        domain_id: result.domain_id,
+        n_arms: result.n_arms,
+        mode: result.mode,
+        payload_kg: result.payload_kg,
+        base_spacing_m: result.base_spacing_m,
+        cycle_time_s: result.cycle_time_s,
+        link_style: result.link_style || "auto",
+      });
+      const filename = `roboforge_workcell_${result.domain_id}_${result.n_arms}arms_ros2.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onStatus?.(`📦 Paquete ROS 2 exportado: ${filename}`);
+    } catch (err) {
+      onStatus?.(`Error exportando ROS 2 ZIP: ${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setExportingRos2(false);
+    }
+  };
 
   return (
     <>
@@ -319,6 +635,28 @@ export const WorkcellInspector: React.FC<{ result: WorkcellSimResult | null }> =
             <span>ISO/TS 15066</span>
             <strong className={result.iso15066_ok ? "good" : "warn"}>{result.iso15066_ok ? "CUMPLE" : "Cerca/Fenced"}</strong>
           </div>
+          <div className="metric-box">
+            <span>Térmico RMS 24/7</span>
+            <strong className={thermalCls}>
+              {thermalPct !== undefined ? `${thermalPct.toFixed(1)}%` : "—"}
+            </strong>
+          </div>
+          <div className="metric-box">
+            <span>Manipulabilidad w(q)</span>
+            <strong className={manipCls}>
+              {minManip !== undefined
+                ? result.singularity_warning
+                  ? `⚠ ${minManip.toFixed(3)}`
+                  : minManip.toFixed(3)
+                : "—"}
+            </strong>
+          </div>
+          <div className="metric-box">
+            <span>Margen Articular</span>
+            <strong className={marginCls}>
+              {minMarginDeg !== undefined ? `${minMarginDeg.toFixed(1)}°` : "—"}
+            </strong>
+          </div>
         </div>
 
         {result.improvements && (
@@ -332,19 +670,45 @@ export const WorkcellInspector: React.FC<{ result: WorkcellSimResult | null }> =
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v25.0:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.0:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>
           </div>
         )}
 
-        <div className="dl-row modular-dl-row" style={{ marginTop: 8 }}>
+        <div className="dl-row modular-dl-row" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+          {onDesignArmFromWorkcell && (
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ width: "100%", padding: "8px 10px", fontSize: 11, fontWeight: 700 }}
+              onClick={handleDesignArm}
+            >
+              🔧 Diseñar Brazo CAD con estas Cargas
+            </button>
+          )}
           {result.mjcf_url && (
             <a className="dl-link dl-zip" href={result.mjcf_url} download>
               ★ Descargar Escena MuJoCo (.MJCF)
             </a>
           )}
+          <button
+            type="button"
+            className="btn-tool"
+            disabled={exportingRos2}
+            style={{
+              width: "100%",
+              padding: "8px 10px",
+              fontSize: 11,
+              fontWeight: 700,
+              borderColor: "rgba(168, 85, 247, 0.5)",
+              color: "#c084fc",
+            }}
+            onClick={handleExportRos2}
+          >
+            {exportingRos2 ? "📦 Generando Paquete ROS 2 (.ZIP)..." : "📦 Exportar Célula ROS 2 (.ZIP)"}
+          </button>
         </div>
       </div>
     </>

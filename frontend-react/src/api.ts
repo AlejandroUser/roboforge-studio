@@ -43,6 +43,44 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export type {
+  WorkcellDomain,
+  WorkcellDomainInfo,
+  WorkcellPerArmMetric,
+  WorkcellResult,
+  WorkcellSimResult,
+} from "./components/WorkcellStudioPanel";
+export type { WorkcellFrame } from "./components/WorkcellViewport";
+
+export interface WorkcellSimulatePayload {
+  domain_id: string;
+  n_arms: number;
+  mode: string;
+  payload_kg?: number;
+  base_spacing_m?: number;
+  cycle_time_s?: number;
+  link_style?: string;
+}
+
+export async function exportWorkcellRos2Zip(payload: WorkcellSimulatePayload): Promise<Blob> {
+  const res = await fetch("/api/workcell/export-ros2", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      msg = data.detail || msg;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(msg);
+  }
+  return res.blob();
+}
+
 export const api = {
   health: () => reqJson<{ status: string }>("/api/health"),
   materials: () => reqJson<Record<string, any>>("/api/materials"),
@@ -289,29 +327,13 @@ export const api = {
   getWorkcellDomains: () =>
     reqJson<{ domains: import("./components/WorkcellStudioPanel").WorkcellDomainInfo[] }>("/api/workcell/domains"),
 
-  simulateWorkcell: (body: {
-    domain_id: string;
-    n_arms: number;
-    mode: string;
-    payload_kg?: number;
-    base_spacing_m?: number;
-    cycle_time_s?: number;
-    link_style?: string;
-  }) =>
+  simulateWorkcell: (body: WorkcellSimulatePayload) =>
     reqJson<import("./components/WorkcellStudioPanel").WorkcellSimResult>("/api/workcell/simulate", {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
-  optimizeWorkcell: (body: {
-    domain_id: string;
-    n_arms: number;
-    mode: string;
-    payload_kg?: number;
-    base_spacing_m?: number;
-    cycle_time_s?: number;
-    link_style?: string;
-  }) =>
+  optimizeWorkcell: (body: WorkcellSimulatePayload) =>
     reqJson<{
       before: import("./components/WorkcellStudioPanel").WorkcellSimResult;
       after: import("./components/WorkcellStudioPanel").WorkcellSimResult;
@@ -323,4 +345,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  exportWorkcellRos2Zip,
 };

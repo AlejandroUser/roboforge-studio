@@ -79,10 +79,11 @@ def _compute_base_poses(
 
 def _compute_arm_dimensions(L1: float, L2: float, L3: float) -> dict[str, float]:
     """Return exact MJCF link dimensions shared by MJCF builder, IK, FK, and R3F viewport."""
-    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    scale = max(0.75, min(3.60, (L1 + L2) / 0.72))
     pedestal_h = 0.22 * scale
     l3a = L3 * 0.45
     l3b = L3 * 0.55
+    ee_offset = EE_OFFSET if scale <= 1.85 else round(max(EE_OFFSET, 0.022 * scale * 0.95 + 0.045), 4)
     return {
         "scale": scale,
         "pedestal_h": pedestal_h,
@@ -92,7 +93,7 @@ def _compute_arm_dimensions(L1: float, L2: float, L3: float) -> dict[str, float]
         "L3": L3,
         "l3a": l3a,
         "l3b": l3b,
-        "ee_offset": EE_OFFSET,
+        "ee_offset": ee_offset,
     }
 
 
@@ -220,6 +221,22 @@ def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     pedestal_h = dims["pedestal_h"]
     l3a = dims["l3a"]
     l3b = dims["l3b"]
+    ee_off = dims["ee_offset"]
+
+    # Per-joint peak torque limits (OEM datasheet array or scalar rated_torque fallback)
+    raw_jnt_lims = config.get("max_joint_torques_nm")
+    if isinstance(raw_jnt_lims, (list, tuple)) and len(raw_jnt_lims) >= 6:
+        tau_peak_limits = [float(raw_jnt_lims[j]) for j in range(6)]
+    else:
+        lim_small = max(12.0, rated_torque * 0.55)
+        tau_peak_limits = [
+            rated_torque,
+            rated_torque,
+            rated_torque * 0.85,
+            lim_small,
+            lim_small,
+            lim_small * 0.7,
+        ]
 
     r_base = 0.068 * scale
     r_upper = 0.036 * scale
@@ -303,7 +320,7 @@ def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                   <joint name="arm_{i}_j5" type="hinge" axis="0 0 1" range="-3.1416 3.1416" damping="{damp_small * 0.6:.3f}" armature="{armature_small * 0.6:.4f}"/>
                   <inertial pos="0 0 0.025" mass="{m_ee:.4f}" diaginertia="0.003 0.003 0.003"/>
                   <geom name="arm_{i}_ee_geom" type="sphere" pos="0 0 0.018" size="{r_ee:.4f}" rgba="0.95 0.35 0.30 1" contype="{arm_bit}" conaffinity="{aff_link}"/>
-                  <site name="tcp_{i}" pos="0 0 {EE_OFFSET:.4f}" size="0.012" rgba="1 1 0 1"/>
+                  <site name="tcp_{i}" pos="0 0 {ee_off:.4f}" size="0.012" rgba="1 1 0 1"/>
                 </body>
               </body>
             </body>
@@ -313,10 +330,8 @@ def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     </body>"""
         )
 
-        # Actuator torque limits (allow 1.8x rated so peak torque is observable, SF flags overload)
-        ctrl_lim_big = rated_torque * 1.8
-        ctrl_lim_small = max(12.0, rated_torque * 0.55)
-        lims = [ctrl_lim_big, ctrl_lim_big, ctrl_lim_big * 0.85, ctrl_lim_small, ctrl_lim_small, ctrl_lim_small * 0.7]
+        # Actuator torque limits (allow 1.8x peak rating so peak torque is observable, SF/thermal flags overload)
+        lims = [t_lim * 1.8 for t_lim in tau_peak_limits]
         for j, lim in enumerate(lims):
             actuators_xml_parts.append(
                 f'    <motor name="act_{i}_{j}" joint="arm_{i}_j{j}" ctrlrange="{-lim:.2f} {lim:.2f}"/>'
@@ -391,6 +406,17 @@ def _build_station_ik_waypoints(
     # Nominal lateral pick/place half-stroke and lift height per domain
     if domain_id == "lab_medical":
         base_dx, base_dz, base_ret_dy = 0.052, 0.052, 0.030
+    elif domain_id == "plant_pharma_ur5e":
+        # Strict ISO/TS 15066 envelope: v_tcp <= 0.25 m/s, KE <= 0.49 J
+        base_dx, base_dz, base_ret_dy = 0.068, 0.065, 0.038
+    elif domain_id == "plant_smt_abb_irb1200":
+        base_dx, base_dz, base_ret_dy = 0.145, 0.115, 0.065
+    elif domain_id == "plant_biw_fanuc_r2000":
+        base_dx = 0.400 if mode != "cooperative" else 0.320
+        base_dz, base_ret_dy = 0.320, 0.180
+    elif domain_id == "plant_pallet_kuka_kr210":
+        base_dx = 0.460 if mode != "cooperative" else 0.360
+        base_dz, base_ret_dy = 0.360, 0.200
     elif domain_id == "welding":
         base_dx, base_dz, base_ret_dy = 0.120, 0.085, 0.055
     elif domain_id == "harsh_env":
@@ -478,7 +504,7 @@ def run_workcell_mujoco_sim(
     design_hash: str | None = None,
     *,
     record_frames: bool = True,
-    dist_check_stride: int = 16,
+    dist_check_stride: int = 10,
     conveyor_height_override_m: float | None = None,
 ) -> dict[str, Any]:
     """Compile and execute a real MuJoCo 4.0.1 closed-loop workcell simulation."""
@@ -519,6 +545,7 @@ def run_workcell_mujoco_sim(
         "L3": float(domain["L3"]),
         "payload_kg": eff_payload,
         "rated_joint_torque_nm": float(domain["rated_joint_torque_nm"]),
+        "max_joint_torques_nm": domain.get("max_joint_torques_nm"),
         "gravity": float(domain["gravity"]),
         "underwater_drag": bool(domain["underwater_drag"]),
         "conveyor": conv_cfg,
@@ -545,10 +572,12 @@ def run_workcell_mujoco_sim(
         else:
             mjcf_url = str(out_path / "workcell_model.mjcf.xml")
 
-    # Resolve joint/site/geom IDs
+    # Resolve joint/site/geom IDs and joint limits
     arm_qpos_idx: list[list[int]] = []
     arm_dof_idx: list[list[int]] = []
     arm_act_idx: list[list[int]] = []
+    arm_jnt_lo: list[np.ndarray] = []
+    arm_jnt_hi: list[np.ndarray] = []
     arm_tcp_site_ids: list[int] = []
     arm_link_geoms: list[list[int]] = []
     geom_to_arm: dict[int, int] = {}
@@ -557,15 +586,21 @@ def run_workcell_mujoco_sim(
         q_ids: list[int] = []
         d_ids: list[int] = []
         a_ids: list[int] = []
+        j_lo: list[float] = []
+        j_hi: list[float] = []
         for j in range(6):
             jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"arm_{i}_j{j}")
             q_ids.append(int(model.jnt_qposadr[jid]))
             d_ids.append(int(model.jnt_dofadr[jid]))
+            j_lo.append(float(model.jnt_range[jid, 0]))
+            j_hi.append(float(model.jnt_range[jid, 1]))
             aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"act_{i}_{j}")
             a_ids.append(int(aid))
         arm_qpos_idx.append(q_ids)
         arm_dof_idx.append(d_ids)
         arm_act_idx.append(a_ids)
+        arm_jnt_lo.append(np.array(j_lo, dtype=np.float64))
+        arm_jnt_hi.append(np.array(j_hi, dtype=np.float64))
 
         sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f"tcp_{i}")
         arm_tcp_site_ids.append(int(sid))
@@ -622,6 +657,18 @@ def run_workcell_mujoco_sim(
 
     # W-04: Computed-torque feedforward gains (critically damped wn = 28..32 rad/s)
     rated_torque = float(domain["rated_joint_torque_nm"])
+    raw_jnt_lims = domain.get("max_joint_torques_nm")
+    if isinstance(raw_jnt_lims, (list, tuple)) and len(raw_jnt_lims) >= 6:
+        tau_peak_limits = np.array([float(raw_jnt_lims[j]) for j in range(6)], dtype=np.float64)
+        has_per_joint_limits = True
+    else:
+        lim_small = max(12.0, rated_torque * 0.55)
+        tau_peak_limits = np.array(
+            [rated_torque, rated_torque, rated_torque * 0.85, lim_small, lim_small, lim_small * 0.7],
+            dtype=np.float64,
+        )
+        has_per_joint_limits = False
+    cont_thermal_limits = 0.65 * tau_peak_limits
     wn = np.array([28.0, 28.0, 30.0, 32.0, 32.0, 32.0], dtype=np.float64)
     kp_ct = wn * wn
     kd_ct = 2.0 * wn  # zeta = 1.0
@@ -646,9 +693,13 @@ def run_workcell_mujoco_sim(
 
     peak_torque_nm = 0.0
     arm_peak_torque = np.zeros(n_arms, dtype=np.float64)
+    arm_joint_peak_torque = np.zeros((n_arms, 6), dtype=np.float64)
+    arm_tau_sq_sum = np.zeros((n_arms, 6), dtype=np.float64)
     arm_energy_j = np.zeros(n_arms, dtype=np.float64)
     arm_peak_speed = np.zeros(n_arms, dtype=np.float64)
     arm_max_track_err_m = np.zeros(n_arms, dtype=np.float64)
+    arm_min_manip = np.full(n_arms, 1e9, dtype=np.float64)
+    arm_min_jnt_margin_deg = np.full(n_arms, 180.0, dtype=np.float64)
 
     peak_tcp_speed_ms = 0.0
     peak_kinetic_energy_j = 0.0
@@ -670,16 +721,17 @@ def run_workcell_mujoco_sim(
     z_belt = conv_h + wp_hz + 0.005
     grasp_z_offset = 0.008  # 8 mm between gripper TCP tip and workpiece center during grasp
 
-    # Precompute conveyor belt handoff endpoints
-    arm0_pick = np.array([arm_cart_wps[0][0][0], conv_y, z_belt], dtype=np.float64)
-    arm0_place = np.array([arm_cart_wps[0][2][0], conv_y, z_belt], dtype=np.float64)
-    if n_arms >= 2:
-        arm1_pick = np.array([arm_cart_wps[1][0][0], conv_y, z_belt], dtype=np.float64)
-        # Arm 1 starts its carry phase when (u + eff_phases[1]) % 1.0 == 0 -> u_arm1_pick
-        u_arm1_pick = (1.0 - eff_phases[1]) % 1.0
-    else:
-        arm1_pick = arm0_pick
-        u_arm1_pick = 1.0
+    # Precompute per-station conveyor pick/place endpoints for N = n_arms synchronized workpieces
+    arm_pick_pts = [
+        np.array([arm_cart_wps[i][0][0], conv_y, z_belt], dtype=np.float64)
+        for i in range(n_arms)
+    ]
+    arm_place_pts = [
+        np.array([arm_cart_wps[i][2][0], conv_y, z_belt], dtype=np.float64)
+        for i in range(n_arms)
+    ]
+    workpieces_pos = [arm_pick_pts[i].copy() for i in range(n_arms)]
+    grasp_states = [0.0 for _ in range(n_arms)]
 
     for step in range(n_steps):
         t = step * dt
@@ -716,44 +768,46 @@ def run_workcell_mujoco_sim(
             data.ctrl[a_ids] = tau_clamped
 
             abs_tau = np.abs(tau_clamped)
+            arm_tau_sq_sum[i] += tau_clamped * tau_clamped
+            np.maximum(arm_joint_peak_torque[i], abs_tau, out=arm_joint_peak_torque[i])
             arm_max_t = float(np.max(abs_tau))
             if arm_max_t > arm_peak_torque[i]:
                 arm_peak_torque[i] = arm_max_t
             if arm_max_t > peak_torque_nm:
                 peak_torque_nm = arm_max_t
 
+            # Per-arm joint limit margin (deg)
+            margin_rad = np.minimum(q_cur - arm_jnt_lo[i], arm_jnt_hi[i] - q_cur)
+            step_margin_deg = float(np.min(margin_rad)) * (180.0 / math.pi)
+            if step_margin_deg < arm_min_jnt_margin_deg[i]:
+                arm_min_jnt_margin_deg[i] = step_margin_deg
+
             mech_power = float(np.sum(np.maximum(0.0, tau_clamped * qd_cur)))
             drive_loss = 0.15 * float(np.sum(abs_tau)) * 0.18
             arm_energy_j[i] += (mech_power + drive_loss) * dt
 
-        # W-02: Physically couple workpiece mocap to active carrying arm's real TCP site_xpos
-        p0 = (u_cycle + eff_phases[0]) % 1.0
-        p1 = (u_cycle + eff_phases[1]) % 1.0 if n_arms >= 2 else 1.0
-
-        active_carrier = -1
-        if p0 <= 0.50:
-            active_carrier = 0
-        elif n_arms >= 2 and u_arm1_pick > 0.50 and u_cycle >= u_arm1_pick and p1 <= 0.50:
-            active_carrier = 1
-
-        if active_carrier >= 0:
-            tcp_pos = data.site_xpos[arm_tcp_site_ids[active_carrier]]
-            wp_target = np.array([tcp_pos[0], tcp_pos[1], max(z_belt, tcp_pos[2] - grasp_z_offset)], dtype=np.float64)
-            data.mocap_pos[wp_mocap_id] = wp_target
-            carry_err = float(np.linalg.norm(tcp_pos - wp_target))
-            if carry_err > max_tcp_wp_carry_err_m:
-                max_tcp_wp_carry_err_m = carry_err
-        else:
-            # Smooth conveyor transfer along belt between stations (or incoming part for solo/sync)
-            if n_arms >= 2 and u_arm1_pick > 0.505 and u_cycle < u_arm1_pick:
-                alpha = (u_cycle - 0.50) / max(u_arm1_pick - 0.50, 1e-4)
-                s_b, _, _ = _min_jerk(alpha)
-                wp_target = arm0_place + s_b * (arm1_pick - arm0_place)
+        # Phase 2: Synchronized N = n_arms workpieces + per-arm grasp states
+        for i in range(n_arms):
+            p_i = (u_cycle + eff_phases[i]) % 1.0
+            if p_i <= 0.50:
+                grasp_states[i] = 1.0
+                tcp_pos = data.site_xpos[arm_tcp_site_ids[i]]
+                wp_target_i = np.array(
+                    [tcp_pos[0], tcp_pos[1], max(z_belt, tcp_pos[2] - grasp_z_offset)],
+                    dtype=np.float64,
+                )
+                workpieces_pos[i] = wp_target_i
+                carry_err = float(np.linalg.norm(tcp_pos - wp_target_i))
+                if carry_err > max_tcp_wp_carry_err_m:
+                    max_tcp_wp_carry_err_m = carry_err
             else:
-                alpha = (p0 - 0.50) / 0.50
+                grasp_states[i] = 0.0
+                alpha = (p_i - 0.50) / 0.50
                 s_b, _, _ = _min_jerk(alpha)
-                wp_target = arm0_place + s_b * (arm0_pick - arm0_place)
-            data.mocap_pos[wp_mocap_id] = wp_target
+                workpieces_pos[i] = arm_place_pts[i] + s_b * (arm_pick_pts[i] - arm_place_pts[i])
+
+        # Keep primary MuJoCo mocap body synchronized with workpiece[0]
+        data.mocap_pos[wp_mocap_id] = workpieces_pos[0]
 
         mujoco.mj_step(model, data)
 
@@ -788,6 +842,13 @@ def run_workcell_mujoco_sim(
                 sid = arm_tcp_site_ids[i]
                 mujoco.mj_jacSite(model, data, jacp, None, sid)
                 J_i = jacp[:, d_ids]  # 3x6
+
+                # Phase 1: Yoshikawa translational manipulability index w(q) = sqrt(max(0, det(J @ J.T)))
+                det_jjt = float(np.linalg.det(J_i @ J_i.T))
+                w_manip = math.sqrt(max(0.0, det_jjt))
+                if w_manip < arm_min_manip[i]:
+                    arm_min_manip[i] = w_manip
+
                 qd_i = data.qvel[d_ids]
                 v_vec = J_i @ qd_i
                 v_mag = float(np.linalg.norm(v_vec))
@@ -864,12 +925,17 @@ def run_workcell_mujoco_sim(
                     [round(float(data.qpos[idx]), 4) for idx in arm_qpos_idx[i]]
                     for i in range(n_arms)
                 ]
-                wp_pos = data.mocap_pos[wp_mocap_id]
+                workpieces_snapshot = [
+                    [round(float(wp[0]), 4), round(float(wp[1]), 4), round(float(wp[2]), 4)]
+                    for wp in workpieces_pos
+                ]
                 frames.append(
                     {
                         "t": round(t, 4),
                         "joints": joints_snapshot,
-                        "workpiece": [round(float(wp_pos[0]), 4), round(float(wp_pos[1]), 4), round(float(wp_pos[2]), 4)],
+                        "workpiece": workpieces_snapshot[0],
+                        "workpieces": workpieces_snapshot,
+                        "grasp_states": [round(float(g), 2) for g in grasp_states],
                         "d_min_mm": round(max(0.0, step_display_d * 1000.0), 1),
                         "d_env_mm": round(max(0.0, step_env_d * 1000.0), 1),
                         "min_pair_pts": [
@@ -896,11 +962,35 @@ def run_workcell_mujoco_sim(
     else:
         line_balance_pct = 100.0
 
+    # Phase 1: RMS thermal torque, Yoshikawa manipulability, and joint limit margin
+    arm_rms_torques = np.sqrt(arm_tau_sq_sum / max(n_steps, 1))
+    arm_thermal_duty_pct = np.max(
+        (arm_rms_torques / np.maximum(cont_thermal_limits[None, :], 1e-6)) * 100.0,
+        axis=1,
+    )
+    max_thermal_duty_pct = float(np.max(arm_thermal_duty_pct))
+    thermal_safe = bool(max_thermal_duty_pct <= 100.0)
+
+    arm_min_manip_clean = np.where(arm_min_manip < 1e8, arm_min_manip, 0.0)
+    min_manipulability = float(np.min(arm_min_manip_clean))
+    singularity_warning = bool(min_manipulability < 0.03)
+
+    min_joint_limit_margin_deg = float(np.min(arm_min_jnt_margin_deg))
+
     per_arm_metrics = [
         {
             "arm_idx": i,
             "station_role": STATION_ROLES[i % len(STATION_ROLES)],
             "peak_torque_nm": round(float(arm_peak_torque[i]), 2),
+            "peak_joint_torques_nm": [round(float(v), 2) for v in arm_joint_peak_torque[i]],
+            "rms_joint_torques_nm": [round(float(v), 2) for v in arm_rms_torques[i]],
+            "thermal_duty_pct": round(float(arm_thermal_duty_pct[i]), 2),
+            "min_manipulability": round(float(arm_min_manip_clean[i]), 4),
+            "min_joint_limit_margin_deg": round(float(arm_min_jnt_margin_deg[i]), 2),
+            "L1": round(dims["L1"], 4),
+            "L2": round(dims["L2"], 4),
+            "L3": round(dims["L3"], 4),
+            "payload_kg": round(eff_payload, 3),
             "energy_wh": round(float(arm_energy_j[i] / 3600.0), 4),
             "peak_tcp_speed_ms": round(float(arm_peak_speed[i]), 3),
             "max_tracking_error_mm": round(float(arm_max_track_err_m[i] * 1000.0), 2),
@@ -909,7 +999,11 @@ def run_workcell_mujoco_sim(
         for i in range(n_arms)
     ]
 
-    torque_sf = rated_torque / max(peak_torque_nm, 1e-6)
+    if has_per_joint_limits:
+        all_jnt_peak = np.max(arm_joint_peak_torque, axis=0)
+        torque_sf = float(np.min(tau_peak_limits / np.maximum(all_jnt_peak, 1e-6)))
+    else:
+        torque_sf = rated_torque / max(peak_torque_nm, 1e-6)
     energy_wh_cycle = float(np.sum(arm_energy_j)) / 3600.0
     min_interarm_dist_mm = max(0.0, min_interarm_dist_m * 1000.0) if min_interarm_dist_m < 9.0 else 0.0
     min_env_clearance_mm = max(0.0, min_env_dist_m * 1000.0) if min_env_dist_m < 9.0 else 0.0
@@ -958,6 +1052,14 @@ def run_workcell_mujoco_sim(
         "peak_torque_nm": round(peak_torque_nm, 2),
         "rated_torque_nm": round(rated_torque, 2),
         "torque_sf": round(torque_sf, 2),
+        "max_thermal_duty_pct": round(max_thermal_duty_pct, 2),
+        "thermal_safe": thermal_safe,
+        "min_manipulability": round(min_manipulability, 4),
+        "singularity_warning": singularity_warning,
+        "min_joint_limit_margin_deg": round(min_joint_limit_margin_deg, 2),
+        "link_style": str(domain.get("link_style", "tapered_solid")),
+        "is_oem_plant": bool(domain.get("is_oem_plant", False)),
+        "oem_robot": domain.get("oem_robot"),
         "energy_wh_cycle": round(energy_wh_cycle, 4),
         "min_interarm_dist_mm": round(min_interarm_dist_mm, 1),
         "min_env_clearance_mm": round(min_env_clearance_mm, 1),

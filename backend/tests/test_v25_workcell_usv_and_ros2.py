@@ -56,7 +56,7 @@ def test_v25_workcell_api_solo_chain_and_optimizer():
 
     r_dom = client.get("/api/workcell/domains")
     assert r_dom.status_code == 200
-    assert len(r_dom.json()["domains"]) == 6
+    assert len(r_dom.json()["domains"]) >= 6
 
     # Solo medical cobot (ISO/TS 15066)
     r_solo = client.post("/api/workcell/simulate", json={"domain_id": "lab_medical", "n_arms": 1, "mode": "solo"})

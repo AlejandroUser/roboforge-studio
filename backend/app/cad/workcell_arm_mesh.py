@@ -31,13 +31,14 @@ from .arm_assembly import _build_styled_segment
 from .exporter import EXPORTS_ROOT, compute_box_projected_uvs
 from .hardware_parts import (
     build_gripper_3d,
+    build_gripper_parts,
     build_iso9409_flange,
     build_motor_3d,
     build_torque_sensor_ring,
     build_vacuum_nozzle,
 )
 
-WORKCELL_MESH_CACHE_VERSION = "v25.2c"
+WORKCELL_MESH_CACHE_VERSION = "v26.0a"
 WORKCELL_MESH_DIR = EXPORTS_ROOT / "workcell_meshes"
 
 VALID_LINK_STYLES = {
@@ -98,6 +99,39 @@ _DOMAIN_CAD_PRESETS: dict[str, dict[str, Any]] = {
         "housing_rgba": [30, 42, 54, 255],
         "tool_rgba": [128, 144, 162, 255],
     },
+    # v26.0 OEM Industrial Plant Presets
+    "plant_biw_fanuc_r2000": {
+        "link_style": "tapered_solid",
+        "tool_kind": "spot_welding_gun",
+        "link_rgba": [242, 194, 26, 255],        # FANUC industrial safety yellow
+        "forearm_rgba": [230, 182, 22, 255],
+        "housing_rgba": [34, 38, 46, 255],       # Heavy cast charcoal housing
+        "tool_rgba": [198, 128, 68, 255],        # Copper-bronze BIW spot welding gun
+    },
+    "plant_smt_abb_irb1200": {
+        "link_style": "organic_ibeam",
+        "tool_kind": "vacuum",
+        "link_rgba": [236, 240, 244, 255],       # ABB graphite-white finish
+        "forearm_rgba": [218, 224, 232, 255],
+        "housing_rgba": [56, 62, 72, 255],       # ABB dark graphite casting
+        "tool_rgba": [196, 208, 220, 255],       # Precision SMT vacuum nozzle
+    },
+    "plant_pallet_kuka_kr210": {
+        "link_style": "tapered_solid",
+        "tool_kind": "gripper_heavy",
+        "link_rgba": [242, 108, 28, 255],        # KUKA industrial orange
+        "forearm_rgba": [228, 96, 22, 255],
+        "housing_rgba": [32, 36, 44, 255],       # KUKA matte black base/joints
+        "tool_rgba": [88, 100, 116, 255],        # Heavy parallel palletizing gripper
+    },
+    "plant_pharma_ur5e": {
+        "link_style": "hollow_cobot",
+        "tool_kind": "gripper_cobot",
+        "link_rgba": [226, 234, 242, 255],       # Cleanroom satin aluminum-silver
+        "forearm_rgba": [214, 224, 236, 255],
+        "housing_rgba": [56, 132, 198, 255],     # UR cleanroom blue joint caps
+        "tool_rgba": [196, 208, 220, 255],       # Cleanroom parallel gripper
+    },
 }
 
 _DOMAIN_ALIASES: dict[str, str] = {
@@ -129,6 +163,7 @@ def _part_to_meters_trimesh(
     tolerance: float = 0.28,
     angular_tolerance: float = 0.28,
     extra_scale_xyz: tuple[float, float, float] | None = None,
+    target_y_span_m: float | None = None,
 ) -> trimesh.Trimesh:
     """Tessellate a build123d solid (mm) into a lightweight PBR trimesh scaled to meters."""
     mesh: trimesh.Trimesh | None = None
@@ -159,6 +194,11 @@ def _part_to_meters_trimesh(
             mesh.vertices[:, 2] *= sz
         # Convert mm -> meters
         mesh.vertices *= 0.001
+        if target_y_span_m is not None and target_y_span_m > 1e-4:
+            y_min = float(mesh.vertices[:, 1].min())
+            y_max = float(mesh.vertices[:, 1].max())
+            span = max(1e-5, y_max - y_min)
+            mesh.vertices[:, 1] = (mesh.vertices[:, 1] - y_min) * (target_y_span_m / span)
         mesh.fix_normals()
 
     uvs = compute_box_projected_uvs(mesh, scale_mm=0.05)
@@ -254,15 +294,19 @@ def _build_link_and_actuator(
     """
     # Ensure link's total Y extent stays cleanly in [0, length_mm]
     # `_build_styled_segment` has root boss outer_r = root_w*0.56 and tip boss outer_r = tip_w*0.56.
-    # Clamp build length <= 430 mm (schema limit is 450 mm) and apply uniform scale if > 430 mm.
+    # Clamp build length <= 430 mm (schema limit is 450 mm) and scale resulting trimesh to exact L1/L2
+    # so very large OEM robots (L1 + L2 > 2.0 m, e.g. FANUC R-2000iC, KUKA KR 210) never clip!
     max_schema_len = 430.0
     if length_mm > max_schema_len:
         geom_scale = length_mm / max_schema_len
         eff_len = max_schema_len
-        eff_rw = root_w / geom_scale
-        eff_tw = tip_w / geom_scale
-        eff_th = thickness / geom_scale
-        extra_scale = (geom_scale, geom_scale, geom_scale)
+        # Keep cross-section above _build_styled_segment minimum clamps (16/12/10 mm)
+        eff_rw = max(22.0, min(105.0, root_w / geom_scale))
+        eff_tw = max(18.0, min(85.0, tip_w / geom_scale))
+        eff_th = max(14.0, min(58.0, thickness / geom_scale))
+        sx = root_w / eff_rw
+        sz = thickness / eff_th
+        extra_scale = (sx, geom_scale, sz)
     else:
         geom_scale = 1.0
         eff_len = length_mm
@@ -400,24 +444,128 @@ def _build_tool_part(ee_offset_mm: float, tool_kind: str, scale: float) -> Part:
         torch_z = collar + neck + shroud + tip + feeder
         return flange_y + (Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0)) * torch_z)
 
-    # Parallel 2-jaw gripper (using real build_gripper_3d from hardware_parts.py!)
-    # build_gripper_3d extends along +X from x=0..65 mm; rotate +90 deg around Z -> +Y
+    if tool_kind == "spot_welding_gun":
+        # Heavy automotive BIW servo spot-welding C-gun: transformer body + upper/lower yoke + copper electrodes
+        body_h = rem_h * 0.34
+        yoke_h = rem_h * 0.44
+        tip_h = rem_h * 0.22
+        body = Location((0.0, 0.0, flange_top + body_h * 0.5)) * Box(26.0 * scale, 22.0 * scale, body_h)
+        # Servo cylinder mounted on top side (-X)
+        servo_cyl = Location((-14.0 * scale, 0.0, flange_top + body_h * 0.65)) * Cylinder(
+            radius=8.5 * scale, height=body_h * 1.1
+        )
+        # Heavy C-yoke arms flanking the weld throat
+        spine = Location((13.0 * scale, 0.0, flange_top + body_h + yoke_h * 0.5)) * Box(
+            7.5 * scale, 11.0 * scale, yoke_h
+        )
+        lower_arm = Location((5.0 * scale, 0.0, target_h - tip_h * 0.45)) * Box(
+            18.0 * scale, 8.5 * scale, max(6.0, tip_h * 0.7)
+        )
+        upper_shank = Location((-2.0 * scale, 0.0, flange_top + body_h + yoke_h * 0.45)) * Cylinder(
+            radius=5.2 * scale, height=yoke_h * 0.75
+        )
+        # Copper weld electrode tip landing at exact target_h
+        tip = Location((0.0, 0.0, target_h - tip_h * 0.5)) * Cone(
+            bottom_radius=5.0 * scale, top_radius=2.2 * scale, height=tip_h
+        )
+        gun_z = body + servo_cyl + spine + lower_arm + upper_shank + tip
+        return flange_y + (Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0)) * gun_z)
+
+    # Fallback: Parallel 2-jaw gripper (fused)
     gripper_y = Location((0.0, flange_top, 0.0), (0.0, 0.0, 90.0)) * build_gripper_3d()
     return flange_y + gripper_y
 
 
-def _build_tool_trimesh(
+def _build_tool_trimeshes(
     ee_offset_mm: float,
     tool_kind: str,
     scale: float,
     rgba: list[int],
-) -> trimesh.Trimesh:
-    """Build the J5 tool trimesh and normalize its Y-extent cleanly to [0, ee_offset_mm * 0.001]."""
+) -> tuple[trimesh.Trimesh, trimesh.Trimesh | None, trimesh.Trimesh | None]:
+    """Build J5 tool trimesh(es) normalized cleanly to [0, ee_offset_mm * 0.001].
+
+    For gripper-equipped domains (`tool_kind.startswith("gripper")`), returns:
+      - `node_j5_tool`: ISO-9409 flange + gripper palm body (without moving jaws)
+      - `node_j5_jaw_l`: left finger jaw centered at local `-X` offset, tip at `y = ee_offset`
+      - `node_j5_jaw_r`: right finger jaw centered at local `+X` offset, tip at `y = ee_offset`
+    For non-gripper tools (vacuum, welding_torch, spot_welding_gun), returns `(tool_mesh, None, None)`.
+    """
+    target_m = max(0.035, ee_offset_mm * 0.001)
+
+    if tool_kind.startswith("gripper"):
+        flange_od = max(40.0, min(68.0, 48.0 * scale))
+        flange_pcd = flange_od * 0.78
+        try:
+            flange_z = build_iso9409_flange(outer_d_mm=flange_od, pcd_mm=flange_pcd)
+        except Exception:
+            flange_z = Location((0.0, 0.0, 5.0)) * Cylinder(radius=flange_od * 0.5, height=10.0)
+        flange_y = Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0)) * flange_z
+        flange_top = 10.0
+
+        # build_gripper_parts() returns (base, finger_left [-Y], finger_right [+Y]) along +X.
+        # Rotating +90 deg around Z maps +X -> +Y and +Y -> -X:
+        #   - finger_right (+Y) -> local -X (`node_j5_jaw_l`)
+        #   - finger_left  (-Y) -> local +X (`node_j5_jaw_r`)
+        grip_base, grip_fl, grip_fr = build_gripper_parts()
+        rot_place = Location((0.0, flange_top, 0.0), (0.0, 0.0, 90.0))
+        palm_part = flange_y + (rot_place * grip_base)
+        jaw_l_part = rot_place * grip_fr
+        jaw_r_part = rot_place * grip_fl
+
+        palm_mesh = _part_to_meters_trimesh(
+            palm_part,
+            rgba=rgba,
+            metallic=0.58,
+            roughness=0.28,
+            name="node_j5_tool",
+            tolerance=0.28,
+            angular_tolerance=0.28,
+        )
+        jaw_rgba = [
+            max(20, min(255, rgba[0] + 24)),
+            max(20, min(255, rgba[1] + 24)),
+            max(20, min(255, rgba[2] + 24)),
+            255,
+        ]
+        jaw_l_mesh = _part_to_meters_trimesh(
+            jaw_l_part,
+            rgba=jaw_rgba,
+            metallic=0.66,
+            roughness=0.24,
+            name="node_j5_jaw_l",
+            tolerance=0.28,
+            angular_tolerance=0.28,
+        )
+        jaw_r_mesh = _part_to_meters_trimesh(
+            jaw_r_part,
+            rgba=jaw_rgba,
+            metallic=0.66,
+            roughness=0.24,
+            name="node_j5_jaw_r",
+            tolerance=0.28,
+            angular_tolerance=0.28,
+        )
+
+        # Normalize palm + both jaws together so base sits at y=0 and jaw tips land at exact y=ee_offset
+        all_meshes = [m for m in (palm_mesh, jaw_l_mesh, jaw_r_mesh) if len(m.vertices) > 0]
+        if all_meshes:
+            y_min = min(float(m.vertices[:, 1].min()) for m in all_meshes)
+            y_max = max(float(m.vertices[:, 1].max()) for m in all_meshes)
+            span = max(1e-4, y_max - y_min)
+            sy = target_m / span
+            s_lat = max(0.72, min(1.65, sy * max(1.0, scale * 0.72)))
+            for m in all_meshes:
+                m.vertices[:, 1] = (m.vertices[:, 1] - y_min) * sy
+                m.vertices[:, 0] *= s_lat
+                m.vertices[:, 2] *= s_lat
+
+        return palm_mesh, jaw_l_mesh, jaw_r_mesh
+
     part = _build_tool_part(ee_offset_mm, tool_kind, scale)
     mesh = _part_to_meters_trimesh(
         part,
         rgba=rgba,
-        metallic=0.68 if tool_kind == "welding_torch" else 0.58,
+        metallic=0.68 if tool_kind in ("welding_torch", "spot_welding_gun") else 0.58,
         roughness=0.28,
         name="node_j5_tool",
         tolerance=0.28,
@@ -427,17 +575,15 @@ def _build_tool_trimesh(
         y_min = float(mesh.vertices[:, 1].min())
         y_max = float(mesh.vertices[:, 1].max())
         span = max(1e-4, y_max - y_min)
-        target_m = max(0.035, ee_offset_mm * 0.001)
         # Shift base to y=0 and scale Y so tip lands at exact ee_offset
         mesh.vertices[:, 1] -= y_min
         if abs(span - target_m) > 0.002:
             sy = target_m / span
-            # Mildly scale X/Z with Y so gripper proportions look crisp
             s_lat = max(0.72, min(1.45, sy))
             mesh.vertices[:, 1] *= sy
             mesh.vertices[:, 0] *= s_lat
             mesh.vertices[:, 2] *= s_lat
-    return mesh
+    return mesh, None, None
 
 
 def build_workcell_arm_glb(
@@ -526,6 +672,7 @@ def build_workcell_arm_glb(
         roughness=0.30,
         name="node_j1_upper",
         extra_scale_xyz=j1_scale,
+        target_y_span_m=L1_mm * 0.001,
     )
     j1_accent_mesh = _part_to_meters_trimesh(
         j1_accent_part,
@@ -551,6 +698,7 @@ def build_workcell_arm_glb(
         roughness=0.32,
         name="node_j2_forearm",
         extra_scale_xyz=j2_scale,
+        target_y_span_m=L2_mm * 0.001,
     )
     j2_accent_mesh = _part_to_meters_trimesh(
         j2_accent_part,
@@ -587,11 +735,13 @@ def build_workcell_arm_glb(
         name="node_j4_wrist_pitch",
     )
 
-    # 7. J5 Tool Flange + Domain End-Effector (y: 0 -> ee_offset)
-    j5_tool_mesh = _build_tool_trimesh(ee_mm, str(preset["tool_kind"]), scale, preset["tool_rgba"])
+    # 7. J5 Tool Flange + Domain End-Effector (y: 0 -> ee_offset) + Animated Jaws for Grippers
+    j5_tool_mesh, j5_jaw_l_mesh, j5_jaw_r_mesh = _build_tool_trimeshes(
+        ee_mm, str(preset["tool_kind"]), scale, preset["tool_rgba"]
+    )
 
     scene = trimesh.Scene()
-    for node_name, mesh in [
+    nodes: list[tuple[str, trimesh.Trimesh]] = [
         ("node_pedestal", ped_mesh),
         ("node_j0_turret", turret_mesh),
         ("node_j1_upper", j1_upper_mesh),
@@ -602,7 +752,11 @@ def build_workcell_arm_glb(
         ("node_j3_accent", j3_accent_mesh),
         ("node_j4_wrist_pitch", j4_pitch_mesh),
         ("node_j5_tool", j5_tool_mesh),
-    ]:
+    ]
+    if j5_jaw_l_mesh is not None and j5_jaw_r_mesh is not None:
+        nodes.append(("node_j5_jaw_l", j5_jaw_l_mesh))
+        nodes.append(("node_j5_jaw_r", j5_jaw_r_mesh))
+    for node_name, mesh in nodes:
         scene.add_geometry(mesh, node_name=node_name, geom_name=node_name)
 
     glb_bytes = scene.export(file_type="glb")

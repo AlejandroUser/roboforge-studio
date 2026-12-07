@@ -7,7 +7,12 @@ import { ProjectsInspector, ProjectsSidebar } from "./components/families/Projec
 import { AdversarialLabInspector, AdversarialLabSidebar } from "./components/AdversarialLabWorkspace";
 import { MissionDesignerModal } from "./components/MissionDesignerModal";
 import { OrganicStudioInspector, OrganicStudioSidebar } from "./components/OrganicStudioWorkspace";
-import { WorkcellInspector, WorkcellSidebar, type WorkcellSimResult } from "./components/WorkcellStudioPanel";
+import {
+  WorkcellInspector,
+  WorkcellSidebar,
+  type DesignArmFromWorkcellPayload,
+  type WorkcellSimResult,
+} from "./components/WorkcellStudioPanel";
 import { WorkcellViewport } from "./components/WorkcellViewport";
 import { MechatronicsPanel } from "./components/MechatronicsPanel";
 import { ModularArmPanel } from "./components/ModularArmPanel";
@@ -536,7 +541,13 @@ export default function App() {
   }, [state]);
 
   const runGeneration = useCallback(async () => {
-    if (state.family === "projects" || state.family === "organic") return;
+    if (
+      state.family === "projects" ||
+      state.family === "organic" ||
+      state.family === "workcell" ||
+      state.family === "adversarial"
+    )
+      return;
     setBusyLabel("Sintetizando CAD B-Rep & Física...");
     setViewingFea(false);
     setViewingGyroid(false);
@@ -692,6 +703,34 @@ export default function App() {
       setBusyLabel(null);
     }
   };
+
+  const handleDesignArmFromWorkcell = useCallback(
+    (payload: DesignArmFromWorkcellPayload) => {
+      pushState((s) => ({
+        ...s,
+        family: "arm",
+        arm: {
+          ...s.arm,
+          kinematics_type: "articulated",
+          dof: 6,
+          upper_arm_mm: payload.L1_mm,
+          forearm_mm: payload.L2_mm,
+          wrist_mm: payload.L3_mm,
+          payload_kg: Number(Math.max(0.2, Math.min(210, payload.payload_kg)).toFixed(2)),
+          link_style: payload.link_style,
+        },
+      }));
+      const thermalPart =
+        payload.thermal_duty_pct !== undefined
+          ? ` · Térmico RMS ${payload.thermal_duty_pct.toFixed(1)}%`
+          : "";
+      const scalePart = payload.scaledNote ? ` (${payload.scaledNote})` : "";
+      showToast(
+        `🔧 Cargas transferidas desde ${payload.domain_name}: Payload ${payload.payload_kg.toFixed(1)} kg · Par Pico ${payload.peak_torque_nm.toFixed(1)} Nm${thermalPart}${scalePart}.`
+      );
+    },
+    [pushState, showToast]
+  );
 
   const assignToArmSlot = useCallback(
     (slot: ArmSlotKey, payload: Record<string, any>, variantId: string, summary: string) => {
@@ -3181,7 +3220,13 @@ export default function App() {
           {state.family === "projects" && <ProjectsInspector result={projectRes} />}
           {state.family === "organic" && <OrganicStudioInspector result={organicRes} />}
           {state.family === "adversarial" && <AdversarialLabInspector result={advLabRes} />}
-          {state.family === "workcell" && <WorkcellInspector result={workcellRes} />}
+          {state.family === "workcell" && (
+            <WorkcellInspector
+              result={workcellRes}
+              onDesignArmFromWorkcell={handleDesignArmFromWorkcell}
+              onStatus={(msg, err) => showToast(msg, Boolean(err))}
+            />
+          )}
 
           {state.family === "arm" && (
             <>

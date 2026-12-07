@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from ..cad.digital_twin_export import export_workcell_ros2_package
 from ..cad.exporter import get_export_dir
 from ..cad.workcell_arm_mesh import build_workcell_arm_glb
 from ..physics.arm_workcell_domains import WORKCELL_DOMAINS
@@ -24,9 +25,9 @@ class WorkcellSimulateRequest(BaseModel):
     domain_id: str = Field(default="pick_and_place")
     n_arms: int = Field(default=3, ge=1, le=4)
     mode: str = Field(default="chain_sequential")
-    payload_kg: float | None = Field(default=None, ge=0.05, le=80.0)
-    base_spacing_m: float | None = Field(default=None, ge=0.25, le=2.5)
-    cycle_time_s: float | None = Field(default=None, ge=0.8, le=12.0)
+    payload_kg: float | None = Field(default=None, ge=0.05, le=300.0)
+    base_spacing_m: float | None = Field(default=None, ge=0.25, le=5.0)
+    cycle_time_s: float | None = Field(default=None, ge=0.8, le=30.0)
     phase_offsets: list[float] | None = Field(default=None)
     base_y_offsets: list[float] | None = Field(default=None)
     speed_scale: float = Field(default=1.0, ge=0.25, le=2.5)
@@ -37,9 +38,9 @@ class WorkcellOptimizeRequest(BaseModel):
     domain_id: str = Field(default="pick_and_place")
     n_arms: int = Field(default=3, ge=1, le=4)
     mode: str = Field(default="chain_sequential")
-    payload_kg: float | None = Field(default=None, ge=0.05, le=80.0)
-    base_spacing_m: float | None = Field(default=None, ge=0.25, le=2.5)
-    cycle_time_s: float | None = Field(default=None, ge=0.8, le=12.0)
+    payload_kg: float | None = Field(default=None, ge=0.05, le=300.0)
+    base_spacing_m: float | None = Field(default=None, ge=0.25, le=5.0)
+    cycle_time_s: float | None = Field(default=None, ge=0.8, le=30.0)
     phase_offsets: list[float] | None = Field(default=None)
     link_style: str = Field(default="auto")
 
@@ -110,14 +111,14 @@ def list_workcell_domains() -> dict[str, Any]:
 @router.get("/arm-mesh")
 def get_workcell_arm_mesh(
     domain_id: str = Query(default="pick_and_place"),
-    L1: float = Query(default=0.34, ge=0.12, le=1.5),
-    L2: float = Query(default=0.30, ge=0.10, le=1.5),
-    L3: float = Query(default=0.12, ge=0.05, le=0.6),
-    pedestal_h: float = Query(default=0.22, ge=0.08, le=1.0),
-    base_h: float = Query(default=0.08, ge=0.04, le=0.4),
-    l3a: float = Query(default=0.054, ge=0.02, le=0.3),
-    l3b: float = Query(default=0.066, ge=0.02, le=0.3),
-    ee_offset: float = Query(default=0.065, ge=0.03, le=0.35),
+    L1: float = Query(default=0.34, ge=0.12, le=2.5),
+    L2: float = Query(default=0.30, ge=0.10, le=2.5),
+    L3: float = Query(default=0.12, ge=0.05, le=1.0),
+    pedestal_h: float = Query(default=0.22, ge=0.08, le=1.5),
+    base_h: float = Query(default=0.08, ge=0.04, le=0.8),
+    l3a: float = Query(default=0.054, ge=0.02, le=0.6),
+    l3b: float = Query(default=0.066, ge=0.02, le=0.6),
+    ee_offset: float = Query(default=0.065, ge=0.03, le=0.6),
     link_style: str = Query(default="auto"),
 ) -> FileResponse:
     """Return cached build123d multi-node CAD `.glb` for the workcell articulated arm."""
@@ -207,3 +208,60 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Error en optimización MuJoCo de celda: {exc}") from exc
+
+
+@router.post("/export-ros2")
+def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
+    """Export a complete colcon-ready multi-arm ROS 2 / MoveIt 2 / Gazebo package ZIP for the workcell."""
+    design_hash = _workcell_hash("ros2", req.model_dump())
+    export_dir = get_export_dir(design_hash)
+    try:
+        res = run_workcell_mujoco_sim(
+            domain_id=req.domain_id,
+            n_arms=req.n_arms,
+            mode=req.mode,
+            payload_kg=req.payload_kg,
+            base_spacing_m=req.base_spacing_m,
+            cycle_time_s=req.cycle_time_s,
+            phase_offsets=req.phase_offsets,
+            base_y_offsets=req.base_y_offsets,
+            speed_scale=req.speed_scale,
+            export_dir=export_dir,
+            design_hash=design_hash,
+        )
+        arms_meta = res.get("arms_meta", [])
+        domain_key = str(res.get("domain_id", req.domain_id))
+        arm_glb_path = None
+        if arms_meta:
+            m0 = arms_meta[0]
+            L1 = float(m0.get("L1", 0.34))
+            L2 = float(m0.get("L2", 0.30))
+            L3 = float(m0.get("L3", 0.12))
+            scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+            arm_glb_path = build_workcell_arm_glb(
+                domain_id=domain_key,
+                L1=L1,
+                L2=L2,
+                L3=L3,
+                pedestal_h=float(m0.get("pedestal_h", 0.22 * scale)),
+                base_h=float(m0.get("base_h", 0.08)),
+                l3a=float(m0.get("l3a", L3 * 0.45)),
+                l3b=float(m0.get("l3b", L3 * 0.55)),
+                ee_offset=float(m0.get("ee_offset", 0.065)),
+                link_style=req.link_style or "auto",
+            )
+        zip_path = export_workcell_ros2_package(
+            sim_result=res,
+            out_dir=export_dir,
+            arm_glb_path=arm_glb_path,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error exportando paquete ROS 2 de celda: {exc}") from exc
+
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=f"roboforge_workcell_{req.domain_id}_{req.n_arms}arms_ros2.zip",
+    )

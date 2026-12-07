@@ -32,6 +32,8 @@ def _is_feasible(sim: dict[str, Any], domain: dict[str, Any]) -> bool:
         return False
     if sim["torque_sf"] < 1.35:
         return False
+    if not bool(sim.get("thermal_safe", True)):
+        return False
     if sim["peak_tcp_speed_ms"] > float(domain["max_tcp_speed_ms"]) * 1.02:
         return False
     if domain["iso15066_required"] and not sim["iso15066_ok"]:
@@ -81,6 +83,14 @@ def _objective_cost(
         cost += 12000.0 * (v_tcp - v_max) + 2000.0
     if domain["iso15066_required"] and not sim["iso15066_ok"]:
         cost += 30000.0 + 25000.0 * max(0.0, v_tcp - 0.25)
+
+    # Phase 1: Smooth penalties for continuous thermal overload (>95% RMS duty) & kinematic singularity
+    thermal_duty = float(sim.get("max_thermal_duty_pct", 0.0))
+    if thermal_duty > 95.0:
+        cost += 120.0 * (thermal_duty - 95.0) + (2500.0 if thermal_duty > 100.0 else 0.0)
+    min_manip = float(sim.get("min_manipulability", 1.0))
+    if bool(sim.get("singularity_warning", False)) or min_manip < 0.03:
+        cost += 3000.0 + 40000.0 * max(0.0, 0.03 - min_manip)
 
     return float(cost)
 
@@ -260,6 +270,10 @@ def optimize_workcell(
         100.0 * (after["energy_wh_cycle"] - before["energy_wh_cycle"]) / max(before["energy_wh_cycle"], 1e-6),
         2,
     )
+    thermal_duty_pct_delta = round(
+        float(after.get("max_thermal_duty_pct", 0.0)) - float(before.get("max_thermal_duty_pct", 0.0)),
+        2,
+    )
 
     return {
         "domain_id": domain_id,
@@ -272,6 +286,7 @@ def optimize_workcell(
             "throughput_gain_pct": throughput_gain_pct,
             "clearance_gain_mm": clearance_gain_mm,
             "energy_change_pct": energy_change_pct,
+            "thermal_duty_pct_delta": thermal_duty_pct_delta,
         },
         "optimized_params": {
             "base_spacing_m": round(best_spacing, 4),

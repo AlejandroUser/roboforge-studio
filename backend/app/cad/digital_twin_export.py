@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import shutil
+import zipfile
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -302,3 +303,724 @@ def generate_launch_description() -> LaunchDescription:
     if copied_mesh_path.exists():
         exported.append(copied_mesh_path)
     return exported
+
+
+def _build_workcell_arm_urdf_xml(
+    *,
+    pkg_name: str,
+    pedestal_h: float,
+    base_h: float,
+    L1: float,
+    L2: float,
+    l3a: float,
+    l3b: float,
+    ee_offset: float,
+    payload_kg: float,
+    rated_torque_nm: float,
+) -> str:
+    """Build a valid 6-DOF URDF matching the workcell arm's exact kinematics and CAD visual mesh."""
+    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    r_base = 0.068 * scale
+    r_upper = 0.036 * scale
+    r_fore = 0.028 * scale
+    r_wrist = 0.022 * scale
+    r_ee = r_wrist * 0.95
+
+    m_ped = max(2.0, 4.5 * scale)
+    m_shoulder = 1.6 * scale + 0.12 * payload_kg
+    m_upper = 1.4 * scale + 0.18 * payload_kg
+    m_fore = 1.1 * scale + 0.14 * payload_kg
+    m_wrist_a = 0.225 * scale + 0.03 * payload_kg
+    m_wrist_b = 0.225 * scale + 0.03 * payload_kg
+    m_ee = max(0.35, 0.30 * scale + payload_kg)
+
+    robot_el = ET.Element("robot", name="roboforge_workcell_arm")
+
+    def _add_cylinder_link(
+        link_name: str,
+        mass: float,
+        radius: float,
+        length: float,
+        *,
+        include_glb_visual: bool = False,
+        rgba: str = "0.75 0.80 0.86 1.0",
+    ) -> None:
+        link_el = ET.SubElement(robot_el, "link", name=link_name)
+        ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
+        inert = ET.SubElement(link_el, "inertial")
+        ET.SubElement(inert, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
+        ET.SubElement(inert, "mass", value=f"{mass:.4f}")
+        ET.SubElement(
+            inert,
+            "inertia",
+            ixx=f"{ixx:.6f}",
+            ixy="0",
+            ixz="0",
+            iyy=f"{iyy:.6f}",
+            iyz="0",
+            izz=f"{izz:.6f}",
+        )
+        vis = ET.SubElement(link_el, "visual")
+        if include_glb_visual:
+            ET.SubElement(vis, "origin", xyz="0 0 0", rpy="1.5707963 0 0")
+            vg = ET.SubElement(vis, "geometry")
+            ET.SubElement(vg, "mesh", filename=f"package://{pkg_name}/meshes/arm_visual.glb", scale="1 1 1")
+        else:
+            ET.SubElement(vis, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
+            vg = ET.SubElement(vis, "geometry")
+            ET.SubElement(vg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
+            vmat = ET.SubElement(vis, "material", name=f"{link_name}_mat")
+            ET.SubElement(vmat, "color", rgba=rgba)
+
+        col = ET.SubElement(link_el, "collision")
+        ET.SubElement(col, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
+        cg = ET.SubElement(col, "geometry")
+        ET.SubElement(cg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
+
+    # Root base_link + pedestal (carries the full build123d GLB visual reference)
+    _add_cylinder_link("base_link", m_ped, r_base, pedestal_h, include_glb_visual=True, rgba="0.18 0.22 0.28 1.0")
+    _add_cylinder_link("shoulder_link", m_shoulder, r_base * 0.82, base_h, rgba="0.22 0.68 0.94 1.0")
+    _add_cylinder_link("upper_arm_link", m_upper, r_upper, L1, rgba="0.84 0.88 0.92 1.0")
+    _add_cylinder_link("forearm_link", m_fore, r_fore, L2, rgba="0.76 0.82 0.88 1.0")
+    _add_cylinder_link("wrist_roll_link", m_wrist_a, r_wrist, l3a, rgba="0.26 0.34 0.44 1.0")
+    _add_cylinder_link("wrist_pitch_link", m_wrist_b, r_wrist * 0.9, l3b, rgba="0.52 0.60 0.70 1.0")
+    _add_cylinder_link("ee_link", m_ee, r_ee, ee_offset, rgba="0.88 0.42 0.30 1.0")
+
+    # TCP frame link
+    tcp_link = ET.SubElement(robot_el, "link", name="tcp_link")
+    tcp_in = ET.SubElement(tcp_link, "inertial")
+    ET.SubElement(tcp_in, "mass", value="0.0100")
+    ET.SubElement(tcp_in, "inertia", ixx="0.00001", ixy="0", ixz="0", iyy="0.00001", iyz="0", izz="0.00001")
+
+    effort_big = max(20.0, rated_torque_nm)
+    effort_small = max(12.0, rated_torque_nm * 0.45)
+    joint_specs = [
+        ("j0", "revolute", "base_link", "shoulder_link", (0.0, 0.0, pedestal_h), (0, 0, 1), (-3.1416, 3.1416), effort_big, 3.14),
+        ("j1", "revolute", "shoulder_link", "upper_arm_link", (0.0, 0.0, base_h), (0, 1, 0), (-2.35, 2.35), effort_big, 3.14),
+        ("j2", "revolute", "upper_arm_link", "forearm_link", (0.0, 0.0, L1), (0, 1, 0), (-2.60, 2.60), effort_big * 0.85, 3.50),
+        ("j3", "revolute", "forearm_link", "wrist_roll_link", (0.0, 0.0, L2), (0, 0, 1), (-3.1416, 3.1416), effort_small, 5.00),
+        ("j4", "revolute", "wrist_roll_link", "wrist_pitch_link", (0.0, 0.0, l3a), (0, 1, 0), (-2.40, 2.40), effort_small, 5.00),
+        ("j5", "revolute", "wrist_pitch_link", "ee_link", (0.0, 0.0, l3b), (0, 0, 1), (-3.1416, 3.1416), effort_small * 0.7, 6.28),
+        ("tcp_fixed_joint", "fixed", "ee_link", "tcp_link", (0.0, 0.0, ee_offset), None, None, None, None),
+    ]
+
+    for jname, jtype, parent, child, xyz, axis, lim, eff, vel in joint_specs:
+        jel = ET.SubElement(robot_el, "joint", name=jname, type=jtype)
+        ET.SubElement(jel, "parent", link=parent)
+        ET.SubElement(jel, "child", link=child)
+        ET.SubElement(jel, "origin", xyz=f"{xyz[0]:.4f} {xyz[1]:.4f} {xyz[2]:.4f}", rpy="0 0 0")
+        if axis is not None:
+            ET.SubElement(jel, "axis", xyz=f"{axis[0]} {axis[1]} {axis[2]}")
+        if lim is not None and eff is not None and vel is not None:
+            ET.SubElement(
+                jel,
+                "limit",
+                lower=f"{lim[0]:.4f}",
+                upper=f"{lim[1]:.4f}",
+                effort=f"{eff:.2f}",
+                velocity=f"{vel:.2f}",
+            )
+
+    ET.indent(robot_el, space="  ")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(robot_el, encoding="unicode") + "\n"
+
+
+def _build_workcell_scene_xacro(
+    *,
+    pkg_name: str,
+    arms_meta: list[dict[str, Any]],
+    conveyor: dict[str, Any],
+    pedestal_h: float,
+    base_h: float,
+    L1: float,
+    L2: float,
+    l3a: float,
+    l3b: float,
+    ee_offset: float,
+    rated_torque_nm: float,
+) -> str:
+    """Build a multi-arm Xacro scene instantiating arm_0..arm_{N-1} and the conveyor box."""
+    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    r_base = 0.068 * scale
+    r_upper = 0.036 * scale
+    r_fore = 0.028 * scale
+    r_wrist = 0.022 * scale
+    eff_big = max(20.0, rated_torque_nm)
+    eff_small = max(12.0, rated_torque_nm * 0.45)
+
+    cx = float(conveyor.get("x", 0.0))
+    cy = float(conveyor.get("y", conveyor.get("y_offset_m", 0.35)))
+    cz = float(conveyor.get("z", max(0.20, float(conveyor.get("height_m", 0.42)) - 0.02)))
+    c_sx = max(0.2, 2.0 * float(conveyor.get("hx", 0.85)))
+    c_sy = max(0.15, 2.0 * float(conveyor.get("hy", float(conveyor.get("width_m", 0.36)) * 0.5)))
+    c_sz = max(0.02, 2.0 * float(conveyor.get("hz", 0.02)))
+
+    arm_instances: list[str] = []
+    for idx, arm in enumerate(arms_meta):
+        prefix = str(arm.get("id", f"arm_{idx}"))
+        bx = float(arm.get("base_x", 0.0))
+        by = float(arm.get("base_y", 0.0))
+        bz = float(arm.get("base_z", 0.0))
+        yaw = float(arm.get("yaw", 0.0))
+        arm_instances.append(
+            f'  <xacro:workcell_arm prefix="{prefix}" parent="world" x="{bx:.4f}" y="{by:.4f}" z="{bz:.4f}" yaw="{yaw:.4f}"/>'
+        )
+
+    instances_block = "\n".join(arm_instances)
+
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="roboforge_workcell_scene">
+  <link name="world"/>
+
+  <!-- Shared Workcell Conveyor -->
+  <link name="conveyor_belt">
+    <inertial>
+      <mass value="45.0"/>
+      <inertia ixx="2.5" ixy="0" ixz="0" iyy="4.5" iyz="0" izz="6.0"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <box size="{c_sx:.4f} {c_sy:.4f} {c_sz:.4f}"/>
+      </geometry>
+      <material name="conveyor_dark">
+        <color rgba="0.16 0.20 0.26 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <box size="{c_sx:.4f} {c_sy:.4f} {c_sz:.4f}"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="world_to_conveyor" type="fixed">
+    <parent link="world"/>
+    <child link="conveyor_belt"/>
+    <origin xyz="{cx:.4f} {cy:.4f} {cz:.4f}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Reusable 6-DOF Articulated Workcell Arm Macro -->
+  <xacro:macro name="workcell_arm" params="prefix parent x y z yaw">
+    <joint name="${{prefix}}_world_mount" type="fixed">
+      <parent link="${{parent}}"/>
+      <child link="${{prefix}}_base_link"/>
+      <origin xyz="${{x}} ${{y}} ${{z}}" rpy="0 0 ${{yaw}}"/>
+    </joint>
+
+    <link name="${{prefix}}_base_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="1.5707963 0 0"/>
+        <geometry>
+          <mesh filename="package://{pkg_name}/meshes/arm_visual.glb" scale="1 1 1"/>
+        </geometry>
+      </visual>
+      <collision>
+        <origin xyz="0 0 {pedestal_h * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry>
+          <cylinder radius="{r_base:.4f}" length="{pedestal_h:.4f}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <link name="${{prefix}}_shoulder_link">
+      <collision>
+        <origin xyz="0 0 {base_h * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_base * 0.82:.4f}" length="{base_h:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j0" type="revolute">
+      <parent link="${{prefix}}_base_link"/>
+      <child link="${{prefix}}_shoulder_link"/>
+      <origin xyz="0 0 {pedestal_h:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="-3.1416" upper="3.1416" effort="{eff_big:.2f}" velocity="3.14"/>
+    </joint>
+
+    <link name="${{prefix}}_upper_arm_link">
+      <collision>
+        <origin xyz="0 0 {L1 * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_upper:.4f}" length="{L1:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j1" type="revolute">
+      <parent link="${{prefix}}_shoulder_link"/>
+      <child link="${{prefix}}_upper_arm_link"/>
+      <origin xyz="0 0 {base_h:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+      <limit lower="-2.35" upper="2.35" effort="{eff_big:.2f}" velocity="3.14"/>
+    </joint>
+
+    <link name="${{prefix}}_forearm_link">
+      <collision>
+        <origin xyz="0 0 {L2 * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_fore:.4f}" length="{L2:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j2" type="revolute">
+      <parent link="${{prefix}}_upper_arm_link"/>
+      <child link="${{prefix}}_forearm_link"/>
+      <origin xyz="0 0 {L1:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+      <limit lower="-2.60" upper="2.60" effort="{eff_big * 0.85:.2f}" velocity="3.50"/>
+    </joint>
+
+    <link name="${{prefix}}_wrist_roll_link">
+      <collision>
+        <origin xyz="0 0 {l3a * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_wrist:.4f}" length="{l3a:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j3" type="revolute">
+      <parent link="${{prefix}}_forearm_link"/>
+      <child link="${{prefix}}_wrist_roll_link"/>
+      <origin xyz="0 0 {L2:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="-3.1416" upper="3.1416" effort="{eff_small:.2f}" velocity="5.00"/>
+    </joint>
+
+    <link name="${{prefix}}_wrist_pitch_link">
+      <collision>
+        <origin xyz="0 0 {l3b * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_wrist * 0.9:.4f}" length="{l3b:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j4" type="revolute">
+      <parent link="${{prefix}}_wrist_roll_link"/>
+      <child link="${{prefix}}_wrist_pitch_link"/>
+      <origin xyz="0 0 {l3a:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+      <limit lower="-2.40" upper="2.40" effort="{eff_small:.2f}" velocity="5.00"/>
+    </joint>
+
+    <link name="${{prefix}}_ee_link">
+      <collision>
+        <origin xyz="0 0 {ee_offset * 0.5:.4f}" rpy="0 0 0"/>
+        <geometry><cylinder radius="{r_wrist * 0.85:.4f}" length="{ee_offset:.4f}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${{prefix}}_j5" type="revolute">
+      <parent link="${{prefix}}_wrist_pitch_link"/>
+      <child link="${{prefix}}_ee_link"/>
+      <origin xyz="0 0 {l3b:.4f}" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="-3.1416" upper="3.1416" effort="{eff_small * 0.7:.2f}" velocity="6.28"/>
+    </joint>
+
+    <link name="${{prefix}}_tcp_link"/>
+    <joint name="${{prefix}}_tcp_joint" type="fixed">
+      <parent link="${{prefix}}_ee_link"/>
+      <child link="${{prefix}}_tcp_link"/>
+      <origin xyz="0 0 {ee_offset:.4f}" rpy="0 0 0"/>
+    </joint>
+  </xacro:macro>
+
+  <!-- Instantiate all N Workcell Arms -->
+{instances_block}
+</robot>
+"""
+
+
+def _build_fallback_workcell_mjcf(
+    arms_meta: list[dict[str, Any]],
+    conveyor: dict[str, Any],
+) -> str:
+    """Generate a valid fallback MuJoCo MJCF scene if no simulated MJCF file is present on disk."""
+    cx = float(conveyor.get("x", 0.0))
+    cy = float(conveyor.get("y", conveyor.get("y_offset_m", 0.35)))
+    cz = float(conveyor.get("z", 0.40))
+    chx = float(conveyor.get("hx", 0.85))
+    chy = float(conveyor.get("hy", 0.18))
+    chz = float(conveyor.get("hz", 0.02))
+
+    arm_bodies: list[str] = []
+    for i, a in enumerate(arms_meta):
+        bx = float(a.get("base_x", 0.0))
+        by = float(a.get("base_y", 0.0))
+        bz = float(a.get("base_z", 0.0))
+        ped_h = float(a.get("pedestal_h", 0.22))
+        arm_bodies.append(
+            f'    <body name="arm_{i}_base" pos="{bx:.4f} {by:.4f} {bz:.4f}">\n'
+            f'      <geom name="arm_{i}_pedestal" type="cylinder" fromto="0 0 0 0 0 {ped_h:.4f}" size="0.068" rgba="0.18 0.22 0.28 1"/>\n'
+            f'    </body>'
+        )
+    bodies_xml = "\n".join(arm_bodies)
+    return (
+        '<mujoco model="roboforge_workcell_ros2">\n'
+        '  <compiler angle="radian"/>\n'
+        '  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>\n'
+        '  <worldbody>\n'
+        '    <geom name="floor" type="plane" size="8 8 0.1" rgba="0.10 0.13 0.18 1"/>\n'
+        f'    <geom name="conveyor_belt" type="box" pos="{cx:.4f} {cy:.4f} {cz:.4f}" size="{chx:.4f} {chy:.4f} {chz:.4f}" rgba="0.16 0.20 0.26 1"/>\n'
+        f'{bodies_xml}\n'
+        '  </worldbody>\n'
+        '</mujoco>\n'
+    )
+
+
+def export_workcell_ros2_package(
+    sim_result: dict[str, Any],
+    out_dir: Path,
+    arm_glb_path: Path | None = None,
+) -> Path:
+    """Build a complete `colcon build`-ready multi-arm ROS 2 / MoveIt 2 / Gazebo package and zip it.
+
+    Produces `out_dir/roboforge_workcell_ros2/` and `out_dir/roboforge_workcell_ros2.zip` containing:
+      - `package.xml` (ROS 2 format="3")
+      - `CMakeLists.txt`
+      - `urdf/workcell_arm.urdf`
+      - `urdf/workcell_scene.urdf.xacro`
+      - `launch/workcell_bringup.launch.py`
+      - `config/moveit_collision_scene.yaml`
+      - `mujoco/workcell.xml`
+      - `meshes/arm_visual.glb`
+    """
+    pkg_name = "roboforge_workcell_ros2"
+    out_root = Path(out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    pkg_root = out_root / pkg_name
+    if pkg_root.exists():
+        shutil.rmtree(pkg_root, ignore_errors=True)
+
+    urdf_dir = pkg_root / "urdf"
+    launch_dir = pkg_root / "launch"
+    config_dir = pkg_root / "config"
+    meshes_dir = pkg_root / "meshes"
+    mujoco_dir = pkg_root / "mujoco"
+    for d in (urdf_dir, launch_dir, config_dir, meshes_dir, mujoco_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    domain_id = str(sim_result.get("domain_id", "pick_and_place"))
+    domain_name = str(sim_result.get("domain_name", domain_id))
+    arms_meta: list[dict[str, Any]] = list(sim_result.get("arms_meta") or [])
+    if not arms_meta:
+        arms_meta = [
+            {
+                "id": "arm_0",
+                "arm_index": 0,
+                "base_x": 0.0,
+                "base_y": 0.0,
+                "base_z": 0.0,
+                "yaw": 0.0,
+                "pedestal_h": 0.22,
+                "base_h": 0.08,
+                "L1": 0.34,
+                "L2": 0.30,
+                "L3": 0.12,
+                "l3a": 0.054,
+                "l3b": 0.066,
+                "ee_offset": 0.065,
+            }
+        ]
+    n_arms = len(arms_meta)
+    m0 = arms_meta[0]
+    L1 = float(m0.get("L1", 0.34))
+    L2 = float(m0.get("L2", 0.30))
+    L3 = float(m0.get("L3", 0.12))
+    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    pedestal_h = float(m0.get("pedestal_h", 0.22 * scale))
+    base_h = float(m0.get("base_h", 0.08))
+    l3a = float(m0.get("l3a", L3 * 0.45))
+    l3b = float(m0.get("l3b", L3 * 0.55))
+    ee_offset = float(m0.get("ee_offset", 0.065))
+    payload_kg = float(sim_result.get("payload_kg", 2.0))
+    rated_torque_nm = float(sim_result.get("rated_torque_nm", 80.0))
+    conveyor: dict[str, Any] = dict(sim_result.get("conveyor") or {})
+
+    # 1. package.xml (ROS 2 format="3")
+    package_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>{pkg_name}</name>
+  <version>26.0.0</version>
+  <description>RoboForge Studio Pro v26.0 multi-arm ROS 2 / MoveIt 2 / Gazebo workcell package ({domain_id}, {n_arms} arms).</description>
+  <maintainer email="engineering@roboforge.local">RoboForge Studio Pro</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
+"""
+    (pkg_root / "package.xml").write_text(package_xml, encoding="utf-8")
+
+    # 2. CMakeLists.txt
+    cmake_txt = f"""cmake_minimum_required(VERSION 3.8)
+project({pkg_name})
+
+find_package(ament_cmake REQUIRED)
+
+install(
+  DIRECTORY urdf launch config meshes mujoco
+  DESTINATION share/${{PROJECT_NAME}}
+)
+
+ament_package()
+"""
+    (pkg_root / "CMakeLists.txt").write_text(cmake_txt, encoding="utf-8")
+
+    # 3. urdf/workcell_arm.urdf
+    arm_urdf_xml = _build_workcell_arm_urdf_xml(
+        pkg_name=pkg_name,
+        pedestal_h=pedestal_h,
+        base_h=base_h,
+        L1=L1,
+        L2=L2,
+        l3a=l3a,
+        l3b=l3b,
+        ee_offset=ee_offset,
+        payload_kg=payload_kg,
+        rated_torque_nm=rated_torque_nm,
+    )
+    (urdf_dir / "workcell_arm.urdf").write_text(arm_urdf_xml, encoding="utf-8")
+
+    # 4. urdf/workcell_scene.urdf.xacro
+    scene_xacro = _build_workcell_scene_xacro(
+        pkg_name=pkg_name,
+        arms_meta=arms_meta,
+        conveyor=conveyor,
+        pedestal_h=pedestal_h,
+        base_h=base_h,
+        L1=L1,
+        L2=L2,
+        l3a=l3a,
+        l3b=l3b,
+        ee_offset=ee_offset,
+        rated_torque_nm=rated_torque_nm,
+    )
+    (urdf_dir / "workcell_scene.urdf.xacro").write_text(scene_xacro, encoding="utf-8")
+
+    # 5. launch/workcell_bringup.launch.py
+    arm_pose_entries = [
+        {
+            "ns": str(a.get("id", f"arm_{idx}")),
+            "x": round(float(a.get("base_x", 0.0)), 4),
+            "y": round(float(a.get("base_y", 0.0)), 4),
+            "z": round(float(a.get("base_z", 0.0)), 4),
+            "yaw": round(float(a.get("yaw", 0.0)), 4),
+        }
+        for idx, a in enumerate(arms_meta)
+    ]
+    arm_poses_literal = repr(arm_pose_entries)
+    bringup_py = f'''"""ROS 2 multi-arm workcell bringup launch file ({pkg_name}, {domain_id}, {n_arms} arms)."""
+
+from pathlib import Path
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+ARM_POSES = {arm_poses_literal}
+
+
+def generate_launch_description() -> LaunchDescription:
+    pkg_share = Path(get_package_share_directory("{pkg_name}"))
+    urdf_file = pkg_share / "urdf" / "workcell_arm.urdf"
+    robot_description = urdf_file.read_text(encoding="utf-8") if urdf_file.exists() else ""
+
+    use_rviz = LaunchConfiguration("use_rviz")
+    nodes = [
+        DeclareLaunchArgument("use_rviz", default_value="true", description="Launch RViz2 visualization"),
+    ]
+
+    for arm in ARM_POSES:
+        ns = arm["ns"]
+        nodes.append(
+            Node(
+                package="robot_state_publisher",
+                executable="robot_state_publisher",
+                namespace=ns,
+                name="robot_state_publisher",
+                output="screen",
+                parameters=[
+                    {{
+                        "robot_description": robot_description,
+                        "frame_prefix": f"{{ns}}/",
+                    }}
+                ],
+            )
+        )
+        nodes.append(
+            Node(
+                package="joint_state_publisher",
+                executable="joint_state_publisher",
+                namespace=ns,
+                name="joint_state_publisher",
+                output="screen",
+            )
+        )
+        nodes.append(
+            Node(
+                package="tf2_ros",
+                executable="static_transform_publisher",
+                name=f"world_to_{{ns}}_tf",
+                output="screen",
+                arguments=[
+                    "--x", str(arm["x"]),
+                    "--y", str(arm["y"]),
+                    "--z", str(arm["z"]),
+                    "--yaw", str(arm["yaw"]),
+                    "--pitch", "0.0",
+                    "--roll", "0.0",
+                    "--frame-id", "world",
+                    "--child-frame-id", f"{{ns}}/base_link",
+                ],
+            )
+        )
+
+    nodes.append(
+        Node(
+            package="rviz2",
+            executable="rviz2",
+            name="rviz2",
+            output="screen",
+            condition=IfCondition(use_rviz),
+        )
+    )
+
+    return LaunchDescription(nodes)
+'''
+    (launch_dir / "workcell_bringup.launch.py").write_text(bringup_py, encoding="utf-8")
+
+    # 6. config/moveit_collision_scene.yaml
+    cx = float(conveyor.get("x", 0.0))
+    cy = float(conveyor.get("y", conveyor.get("y_offset_m", 0.35)))
+    cz = float(conveyor.get("z", max(0.20, float(conveyor.get("height_m", 0.42)) - 0.02)))
+    c_sx = max(0.2, 2.0 * float(conveyor.get("hx", 0.85)))
+    c_sy = max(0.15, 2.0 * float(conveyor.get("hy", float(conveyor.get("width_m", 0.36)) * 0.5)))
+    c_sz = max(0.02, 2.0 * float(conveyor.get("hz", 0.02)))
+    min_clr_req = float(sim_result.get("min_clearance_req_mm", sim_result.get("min_clearance_required_mm", 40.0)))
+    min_interarm = float(sim_result.get("min_interarm_dist_mm", 0.0))
+    min_env_clr = float(sim_result.get("min_env_clearance_mm", 0.0))
+    col_events = int(sim_result.get("collision_events", 0))
+    iso_req = bool(sim_result.get("iso15066_required", False))
+    iso_ok = bool(sim_result.get("iso15066_ok", False))
+    peak_v = float(sim_result.get("peak_tcp_speed_ms", sim_result.get("peak_tcp_speed_m_s", 0.0)))
+    max_v = float(sim_result.get("max_tcp_speed_ms", 1.5))
+    m_eff = float(sim_result.get("effective_mass_kg", payload_kg))
+    peak_ke = float(sim_result.get("peak_kinetic_energy_j", 0.0))
+    r_ped = 0.068 * scale
+
+    pedestal_yaml_lines: list[str] = []
+    for idx, a in enumerate(arms_meta):
+        ns = str(a.get("id", f"arm_{idx}"))
+        bx = float(a.get("base_x", 0.0))
+        by = float(a.get("base_y", 0.0))
+        bz = float(a.get("base_z", 0.0))
+        ph = float(a.get("pedestal_h", pedestal_h))
+        pedestal_yaml_lines.append(
+            f"  - id: {ns}_pedestal\n"
+            f"    header:\n"
+            f"      frame_id: world\n"
+            f"    primitives:\n"
+            f"      - type: cylinder\n"
+            f"        dimensions: [{ph:.4f}, {r_ped:.4f}]\n"
+            f"    primitive_poses:\n"
+            f"      - position: [{bx:.4f}, {by:.4f}, {bz + ph * 0.5:.4f}]\n"
+            f"        orientation: [0.0, 0.0, 0.0, 1.0]"
+        )
+
+    pedestals_block = "\n".join(pedestal_yaml_lines)
+    moveit_yaml = f"""# RoboForge Studio Pro v26.0 — MoveIt 2 Planning Scene & ISO/TS 15066 Safety Metadata
+workcell:
+  domain_id: "{domain_id}"
+  domain_name: "{domain_name}"
+  n_arms: {n_arms}
+  mode: "{sim_result.get('mode', 'chain_sequential')}"
+
+safety_constraints:
+  min_clearance_req_mm: {min_clr_req:.2f}
+  min_interarm_dist_mm: {min_interarm:.2f}
+  min_env_clearance_mm: {min_env_clr:.2f}
+  collision_events: {col_events}
+
+iso_ts_15066:
+  required: {'true' if iso_req else 'false'}
+  compliant: {'true' if iso_ok else 'false'}
+  collaborative_speed_limit_ms: 0.25
+  transient_contact_energy_limit_j: 0.49
+  max_tcp_speed_ms: {max_v:.4f}
+  peak_tcp_speed_ms: {peak_v:.4f}
+  effective_mass_kg: {m_eff:.4f}
+  peak_kinetic_energy_j: {peak_ke:.4f}
+
+collision_objects:
+  - id: conveyor_belt
+    header:
+      frame_id: world
+    primitives:
+      - type: box
+        dimensions: [{c_sx:.4f}, {c_sy:.4f}, {c_sz:.4f}]
+    primitive_poses:
+      - position: [{cx:.4f}, {cy:.4f}, {cz:.4f}]
+        orientation: [0.0, 0.0, 0.0, 1.0]
+{pedestals_block}
+"""
+    (config_dir / "moveit_collision_scene.yaml").write_text(moveit_yaml, encoding="utf-8")
+
+    # 7. mujoco/workcell.xml (copy from disk if present, else fallback)
+    mjcf_dest = mujoco_dir / "workcell.xml"
+    mjcf_candidates: list[Path] = [
+        out_root / "workcell_model.mjcf.xml",
+        out_root / "workcell_model_mjcf.xml",
+    ]
+    mjcf_url = sim_result.get("mjcf_url")
+    if isinstance(mjcf_url, str) and mjcf_url:
+        p_url = Path(mjcf_url)
+        if p_url.exists():
+            mjcf_candidates.insert(0, p_url)
+        elif mjcf_url.startswith("/api/files/"):
+            from .exporter import EXPORTS_ROOT
+
+            rel = mjcf_url[len("/api/files/") :]
+            mjcf_candidates.insert(0, EXPORTS_ROOT / rel)
+
+    copied_mjcf = False
+    for cand in mjcf_candidates:
+        if cand.exists() and cand.is_file():
+            shutil.copy2(cand, mjcf_dest)
+            copied_mjcf = True
+            break
+    if not copied_mjcf:
+        mjcf_dest.write_text(_build_fallback_workcell_mjcf(arms_meta, conveyor), encoding="utf-8")
+
+    # 8. meshes/arm_visual.glb (copy real build123d CAD .glb)
+    glb_dest = meshes_dir / "arm_visual.glb"
+    resolved_glb: Path | None = Path(arm_glb_path) if arm_glb_path is not None else None
+    if resolved_glb is None or not resolved_glb.exists():
+        from .workcell_arm_mesh import build_workcell_arm_glb
+
+        resolved_glb = build_workcell_arm_glb(
+            domain_id=domain_id,
+            L1=L1,
+            L2=L2,
+            L3=L3,
+            pedestal_h=pedestal_h,
+            base_h=base_h,
+            l3a=l3a,
+            l3b=l3b,
+            ee_offset=ee_offset,
+            link_style="auto",
+        )
+    shutil.copy2(resolved_glb, glb_dest)
+
+    # Zip the complete colcon-ready package into out_dir/roboforge_workcell_ros2.zip
+    zip_path = out_root / f"{pkg_name}.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(pkg_root.rglob("*")):
+            if file_path.is_file():
+                arcname = f"{pkg_name}/{file_path.relative_to(pkg_root).as_posix()}"
+                zf.write(file_path, arcname=arcname)
+
+    return zip_path
