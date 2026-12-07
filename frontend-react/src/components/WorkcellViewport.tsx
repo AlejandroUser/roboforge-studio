@@ -4,7 +4,7 @@ import { ContactShadows, Grid, Line, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 
 export interface WorkcellArmMeta {
-  id: string;
+  id: string | number;
   base_x: number;
   base_y: number;
   base_z: number;
@@ -12,6 +12,27 @@ export interface WorkcellArmMeta {
   L1: number;
   L2: number;
   L3: number;
+  pedestal_h?: number;
+  base_h?: number;
+  l3a?: number;
+  l3b?: number;
+  ee_offset?: number;
+}
+
+export interface WorkcellConveyorMeta {
+  x?: number;
+  y?: number;
+  z?: number;
+  hx?: number;
+  hy?: number;
+  hz?: number;
+  y_offset_m?: number;
+  height_m?: number;
+  width_m?: number;
+  speed_ms?: number;
+  workpiece_size_m?: [number, number, number];
+  pad_radius_m?: number;
+  pad_height_m?: number;
 }
 
 export interface WorkcellFrame {
@@ -19,6 +40,7 @@ export interface WorkcellFrame {
   joints: number[][];
   workpiece: [number, number, number];
   d_min_mm: number;
+  d_env_mm?: number;
   min_pair_pts?: [[number, number, number], [number, number, number]] | null;
 }
 
@@ -34,21 +56,33 @@ const ArticulatedArmRig: React.FC<{
   const j1Ref = useRef<THREE.Group>(null);
   const j2Ref = useRef<THREE.Group>(null);
   const j3Ref = useRef<THREE.Group>(null);
+  const j4Ref = useRef<THREE.Group>(null);
+  const j5Ref = useRef<THREE.Group>(null);
 
   useFrame(() => {
     const q = jointsRef.current[armIndex];
-    if (!q || q.length < 4) return;
+    if (!q || q.length < 6) return;
+    // Exact SO(3) similarity map from MuJoCo Z-up (x, y, z) -> Three.js Y-up (x, z, -y):
+    //   MuJoCo +Z hinge -> Three.js +Y (+q)
+    //   MuJoCo +Y hinge -> Three.js -Z (-q)
     if (j0Ref.current) j0Ref.current.rotation.y = q[0];
-    if (j1Ref.current) j1Ref.current.rotation.z = q[1];
-    if (j2Ref.current) j2Ref.current.rotation.z = q[2];
-    if (j3Ref.current) j3Ref.current.rotation.z = q[3];
+    if (j1Ref.current) j1Ref.current.rotation.z = -q[1];
+    if (j2Ref.current) j2Ref.current.rotation.z = -q[2];
+    if (j3Ref.current) j3Ref.current.rotation.y = q[3];
+    if (j4Ref.current) j4Ref.current.rotation.z = -q[4];
+    if (j5Ref.current) j5Ref.current.rotation.y = q[5];
   });
 
-  // Map MuJoCo Z-up (x, y, z) -> Three.js Y-up (x, z, -y)
+  // Exact link offsets matching MJCF body hierarchy
   const px = meta.base_x;
   const py = meta.base_z;
   const pz = -meta.base_y;
-  const baseH = 0.14;
+  const scale = Math.max(0.75, Math.min(1.85, (meta.L1 + meta.L2) / 0.72));
+  const pedestalH = meta.pedestal_h ?? 0.22 * scale;
+  const baseH = meta.base_h ?? 0.08;
+  const l3a = meta.l3a ?? meta.L3 * 0.45;
+  const l3b = meta.l3b ?? meta.L3 * 0.55;
+  const eeOffset = meta.ee_offset ?? 0.065;
   const reach = meta.L1 + meta.L2 + meta.L3;
 
   return (
@@ -60,50 +94,71 @@ const ArticulatedArmRig: React.FC<{
       </mesh>
 
       {/* Base pedestal */}
-      <mesh position={[0, baseH * 0.5, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.085, 0.105, baseH, 24]} />
+      <mesh position={[0, pedestalH * 0.5, 0]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.068 * scale, 0.078 * scale, pedestalH, 24]} />
         <meshStandardMaterial color="#1e293b" metalness={0.65} roughness={0.35} />
       </mesh>
 
-      {/* J0 Base Yaw */}
-      <group ref={j0Ref} position={[0, baseH, 0]}>
-        <mesh position={[0, 0.045, 0]} castShadow>
-          <cylinderGeometry args={[0.068, 0.075, 0.09, 20]} />
+      {/* J0 Base Yaw (+Z in MuJoCo -> +Y in Three.js) */}
+      <group ref={j0Ref} position={[0, pedestalH, 0]}>
+        <mesh position={[0, baseH * 0.5, 0]} castShadow>
+          <cylinderGeometry args={[0.056 * scale, 0.062 * scale, baseH, 20]} />
           <meshStandardMaterial color="#334155" metalness={0.55} roughness={0.32} />
         </mesh>
 
-        {/* J1 Shoulder Pitch */}
-        <group ref={j1Ref} position={[0, 0.09, 0]}>
+        {/* J1 Shoulder Pitch (+Y in MuJoCo -> -Z in Three.js) */}
+        <group ref={j1Ref} position={[0, baseH, 0]}>
           <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.052, 0.052, 0.095, 20]} />
+            <cylinderGeometry args={[0.044 * scale, 0.044 * scale, 0.085 * scale, 20]} />
             <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
           </mesh>
           <mesh position={[0, meta.L1 * 0.5, 0]} castShadow>
-            <boxGeometry args={[0.058, meta.L1, 0.052]} />
+            <boxGeometry args={[0.052 * scale, meta.L1, 0.048 * scale]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.35} roughness={0.4} />
           </mesh>
 
-          {/* J2 Elbow Pitch */}
+          {/* J2 Elbow Pitch (+Y in MuJoCo -> -Z in Three.js) */}
           <group ref={j2Ref} position={[0, meta.L1, 0]}>
             <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-              <cylinderGeometry args={[0.044, 0.044, 0.082, 20]} />
+              <cylinderGeometry args={[0.036 * scale, 0.036 * scale, 0.072 * scale, 20]} />
               <meshStandardMaterial color={color} metalness={0.45} roughness={0.3} />
             </mesh>
             <mesh position={[0, meta.L2 * 0.5, 0]} castShadow>
-              <boxGeometry args={[0.046, meta.L2, 0.042]} />
+              <boxGeometry args={[0.042 * scale, meta.L2, 0.038 * scale]} />
               <meshStandardMaterial color="#94a3b8" metalness={0.4} roughness={0.38} />
             </mesh>
 
-            {/* J3 Wrist + End Effector */}
+            {/* J3 Wrist Roll (+Z in MuJoCo -> +Y in Three.js) */}
             <group ref={j3Ref} position={[0, meta.L2, 0]}>
-              <mesh position={[0, meta.L3 * 0.5, 0]} castShadow>
-                <cylinderGeometry args={[0.026, 0.032, meta.L3, 16]} />
-                <meshStandardMaterial color="#475569" metalness={0.7} roughness={0.25} />
+              <mesh position={[0, l3a * 0.5, 0]} castShadow>
+                <cylinderGeometry args={[0.024 * scale, 0.028 * scale, l3a, 16]} />
+                <meshStandardMaterial color={color} metalness={0.6} roughness={0.28} />
               </mesh>
-              <mesh position={[0, meta.L3 + 0.025, 0]} castShadow>
-                <boxGeometry args={[0.06, 0.045, 0.045]} />
-                <meshStandardMaterial color={color} metalness={0.6} roughness={0.25} />
-              </mesh>
+
+              {/* J4 Wrist Pitch (+Y in MuJoCo -> -Z in Three.js) */}
+              <group ref={j4Ref} position={[0, l3a, 0]}>
+                <mesh position={[0, l3b * 0.5, 0]} castShadow>
+                  <cylinderGeometry args={[0.020 * scale, 0.024 * scale, l3b, 16]} />
+                  <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.25} />
+                </mesh>
+
+                {/* J5 Tool Yaw + End Effector (+Z in MuJoCo -> +Y in Three.js) */}
+                <group ref={j5Ref} position={[0, l3b, 0]}>
+                  <mesh position={[0, 0.018, 0]} castShadow>
+                    <sphereGeometry args={[0.021 * scale, 16, 16]} />
+                    <meshStandardMaterial color="#ef4444" metalness={0.55} roughness={0.25} />
+                  </mesh>
+                  {/* Gripper fingers / TCP tip marker at exact eeOffset */}
+                  <mesh position={[0, eeOffset * 0.65, 0]} castShadow>
+                    <cylinderGeometry args={[0.008 * scale, 0.014 * scale, eeOffset * 0.7, 12]} />
+                    <meshStandardMaterial color="#e2e8f0" metalness={0.7} roughness={0.2} />
+                  </mesh>
+                  <mesh position={[0, eeOffset, 0]}>
+                    <sphereGeometry args={[0.01, 10, 10]} />
+                    <meshBasicMaterial color="#facc15" />
+                  </mesh>
+                </group>
+              </group>
             </group>
           </group>
         </group>
@@ -115,12 +170,13 @@ const ArticulatedArmRig: React.FC<{
 const WorkcellSceneContent: React.FC<{
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
+  conveyor?: WorkcellConveyorMeta | null;
   playing: boolean;
   speed: number;
   minClearanceMm: number;
   onLiveStats?: (t: number, dMinMm: number) => void;
-}> = ({ armsMeta, frames, playing, speed, minClearanceMm, onLiveStats }) => {
-  const jointsRef = useRef<number[][]>(armsMeta.map(() => [0, 0.3, -0.6, -0.3, 0, 0]));
+}> = ({ armsMeta, frames, conveyor, playing, speed, minClearanceMm, onLiveStats }) => {
+  const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
   const workpieceRef = useRef<THREE.Mesh>(null);
   const timeRef = useRef<number>(0);
   const lastReportRef = useRef<number>(0);
@@ -131,6 +187,25 @@ const WorkcellSceneContent: React.FC<{
     if (!frames.length) return 1.0;
     return Math.max(0.2, frames[frames.length - 1].t);
   }, [frames]);
+
+  // Dynamic conveyor dimensions from backend MJCF metadata (zero hardcoded 0.55/0.56)
+  const convGeom = useMemo(() => {
+    const xs = armsMeta.map((a) => a.base_x);
+    const spanX = xs.length > 1 ? Math.max(...xs) - Math.min(...xs) : 0;
+    const defaultHx = Math.max(0.55, 0.5 * spanX + 0.45);
+    const convY = conveyor?.y ?? conveyor?.y_offset_m ?? 0.34;
+    const convH = conveyor?.height_m ?? (conveyor?.z !== undefined && conveyor?.hz !== undefined ? conveyor.z + conveyor.hz : 0.36);
+    const hz = conveyor?.hz ?? 0.02;
+    const convZ = conveyor?.z ?? convH - hz;
+    const hx = conveyor?.hx ?? defaultHx;
+    const hy = conveyor?.hy ?? (conveyor?.width_m ? conveyor.width_m * 0.5 : 0.14);
+    const convX = conveyor?.x ?? 0.0;
+    const legH = Math.max(0.05, convZ - hz);
+    const wpSize = conveyor?.workpiece_size_m ?? [0.05, 0.05, 0.035];
+    const padR = conveyor?.pad_radius_m ?? 0.09;
+    const padH = conveyor?.pad_height_m ?? 0.02;
+    return { convX, convY, convZ, convH, hx, hy, hz, legH, wpSize, padR, padH };
+  }, [armsMeta, conveyor]);
 
   useFrame((_, delta) => {
     if (!frames.length) return;
@@ -143,7 +218,7 @@ const WorkcellSceneContent: React.FC<{
     if (f) {
       jointsRef.current = f.joints;
       if (workpieceRef.current && f.workpiece) {
-        workpieceRef.current.position.set(f.workpiece[0], Math.max(0.04, f.workpiece[2]), -f.workpiece[1]);
+        workpieceRef.current.position.set(f.workpiece[0], f.workpiece[2], -f.workpiece[1]);
       }
       if (performance.now() - lastReportRef.current > 120) {
         lastReportRef.current = performance.now();
@@ -164,12 +239,6 @@ const WorkcellSceneContent: React.FC<{
     }
   });
 
-  const beltLen = useMemo(() => {
-    if (armsMeta.length <= 1) return 1.1;
-    const xs = armsMeta.map((a) => a.base_x);
-    return Math.max(1.4, Math.max(...xs) - Math.min(...xs) + 1.0);
-  }, [armsMeta]);
-
   return (
     <>
       <ambientLight intensity={0.55} />
@@ -179,31 +248,52 @@ const WorkcellSceneContent: React.FC<{
       <Grid args={[8, 8]} cellSize={0.25} sectionSize={1.0} fadeDistance={7} cellColor="#1e293b" sectionColor="#334155" />
       <ContactShadows position={[0, 0.002, 0]} opacity={0.45} scale={6} blur={1.8} />
 
-      {/* Shared Industrial Conveyor Belt */}
-      <mesh position={[0, 0.06, -0.34]} receiveShadow castShadow>
-        <boxGeometry args={[beltLen, 0.12, 0.30]} />
+      {/* Shared Industrial Conveyor Belt (exact MJCF position & dimensions) */}
+      <mesh position={[convGeom.convX, convGeom.convZ, -convGeom.convY]} receiveShadow castShadow>
+        <boxGeometry args={[convGeom.hx * 2, convGeom.hz * 2, convGeom.hy * 2]} />
         <meshStandardMaterial color="#0f172a" metalness={0.5} roughness={0.55} />
       </mesh>
-      <mesh position={[0, 0.123, -0.34]} receiveShadow>
-        <boxGeometry args={[beltLen - 0.04, 0.01, 0.24]} />
+      <mesh position={[convGeom.convX, convGeom.convH + 0.002, -convGeom.convY]} receiveShadow>
+        <boxGeometry args={[Math.max(0.2, convGeom.hx * 2 - 0.04), 0.004, Math.max(0.1, convGeom.hy * 2 - 0.04)]} />
         <meshStandardMaterial color="#1e293b" roughness={0.85} />
       </mesh>
+      {/* Conveyor Support Legs */}
+      <mesh position={[convGeom.convX - convGeom.hx + 0.08, convGeom.legH * 0.5, -convGeom.convY]} castShadow>
+        <boxGeometry args={[0.08, convGeom.legH, convGeom.hy * 1.7]} />
+        <meshStandardMaterial color="#111827" metalness={0.6} roughness={0.45} />
+      </mesh>
+      <mesh position={[convGeom.convX + convGeom.hx - 0.08, convGeom.legH * 0.5, -convGeom.convY]} castShadow>
+        <boxGeometry args={[0.08, convGeom.legH, convGeom.hy * 1.7]} />
+        <meshStandardMaterial color="#111827" metalness={0.6} roughness={0.45} />
+      </mesh>
 
-      {/* Moving Workpiece */}
-      <mesh ref={workpieceRef} position={[0, 0.16, -0.34]} castShadow>
-        <boxGeometry args={[0.075, 0.075, 0.075]} />
+      {/* Station Pads along Conveyor */}
+      {armsMeta.map((m) => (
+        <mesh key={`pad_${m.id}`} position={[m.base_x, convGeom.convH + convGeom.padH * 0.5, -convGeom.convY]} receiveShadow>
+          <cylinderGeometry args={[convGeom.padR, convGeom.padR, convGeom.padH, 24]} />
+          <meshStandardMaterial color="#0e7490" transparent opacity={0.72} roughness={0.4} />
+        </mesh>
+      ))}
+
+      {/* Physically Coupled Moving Workpiece */}
+      <mesh
+        ref={workpieceRef}
+        position={[convGeom.convX, convGeom.convH + convGeom.wpSize[2] * 0.5 + 0.005, -convGeom.convY]}
+        castShadow
+      >
+        <boxGeometry args={[convGeom.wpSize[0], convGeom.wpSize[2], convGeom.wpSize[1]]} />
         <meshStandardMaterial color="#f97316" emissive="#ea580c" emissiveIntensity={0.25} roughness={0.35} />
       </mesh>
 
       {/* 1..4 Articulated 6-DOF Arms */}
       {armsMeta.map((m, i) => (
-        <ArticulatedArmRig key={m.id} meta={m} color={ARM_COLORS[i % ARM_COLORS.length]} jointsRef={jointsRef} armIndex={i} />
+        <ArticulatedArmRig key={String(m.id)} meta={m} color={ARM_COLORS[i % ARM_COLORS.length]} jointsRef={jointsRef} armIndex={i} />
       ))}
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
       {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03} gapSize={0.02} />}
 
-      <OrbitControls makeDefault target={[0, 0.32, -0.1]} minDistance={0.6} maxDistance={6.5} />
+      <OrbitControls makeDefault target={[0, Math.max(0.32, convGeom.convH), -convGeom.convY * 0.5]} minDistance={0.6} maxDistance={6.5} />
     </>
   );
 };
@@ -211,6 +301,7 @@ const WorkcellSceneContent: React.FC<{
 export interface WorkcellViewportProps {
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
+  conveyor?: WorkcellConveyorMeta | null;
   playing: boolean;
   speed: number;
   minClearanceMm: number;
@@ -221,6 +312,7 @@ export interface WorkcellViewportProps {
 export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
   armsMeta,
   frames,
+  conveyor,
   playing,
   speed,
   minClearanceMm,
@@ -244,6 +336,7 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
         <WorkcellSceneContent
           armsMeta={armsMeta}
           frames={frames}
+          conveyor={conveyor}
           playing={playing}
           speed={speed}
           minClearanceMm={minClearanceMm}

@@ -11,6 +11,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Alta velocidad, sincronización con banda transportadora y precisión repetitiva",
         "icon": "cpu",
         "payload_kg": 0.8,
+        "default_payload_kg": 0.8,
         "L1": 0.34,
         "L2": 0.30,
         "L3": 0.12,
@@ -47,6 +48,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Cargas elevadas, alto par de hombro y transferencia coordinada a tarima",
         "icon": "boxes",
         "payload_kg": 12.0,
+        "default_payload_kg": 12.0,
         "L1": 0.52,
         "L2": 0.46,
         "L3": 0.16,
@@ -83,6 +85,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Velocidad TCP constante, trayectoria suave y coordinación multi-brazo en costura",
         "icon": "flame",
         "payload_kg": 3.5,
+        "default_payload_kg": 3.5,
         "L1": 0.45,
         "L2": 0.40,
         "L3": 0.15,
@@ -119,6 +122,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Trayectoria min-jerk anti-derrame, baja energía cinética y seguridad colaborativa",
         "icon": "flask",
         "payload_kg": 0.5,
+        "default_payload_kg": 0.5,
         "L1": 0.32,
         "L2": 0.28,
         "L3": 0.11,
@@ -155,6 +159,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Manipulación cooperativa de piezas pesadas, CNC tending y par estructural elevado",
         "icon": "factory",
         "payload_kg": 20.0,
+        "default_payload_kg": 20.0,
         "L1": 0.58,
         "L2": 0.50,
         "L3": 0.18,
@@ -191,6 +196,7 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
         "subtitle": "Gravedad cero o arrastre hidrodinámico viscoso con amortiguación activa",
         "icon": "orbit",
         "payload_kg": 5.0,
+        "default_payload_kg": 5.0,
         "L1": 0.42,
         "L2": 0.38,
         "L3": 0.14,
@@ -224,9 +230,17 @@ WORKCELL_DOMAINS: dict[str, dict[str, Any]] = {
 }
 
 
+_DOMAIN_ALIASES: dict[str, str] = {
+    "electronics_pick_place": "pick_and_place",
+    "cobot_human_safe": "lab_medical",
+    "welding_cell": "welding",
+}
+
+
 def get_workcell_domain(domain_id: str) -> dict[str, Any]:
     """Return a copy of the requested workcell domain preset or raise ValueError."""
-    if domain_id not in WORKCELL_DOMAINS:
+    resolved = _DOMAIN_ALIASES.get(domain_id, domain_id)
+    if resolved not in WORKCELL_DOMAINS:
         valid = ", ".join(sorted(WORKCELL_DOMAINS.keys()))
         raise ValueError(f"Dominio de celda desconocido '{domain_id}'. Válidos: {valid}")
-    return dict(WORKCELL_DOMAINS[domain_id])
+    return dict(WORKCELL_DOMAINS[resolved])

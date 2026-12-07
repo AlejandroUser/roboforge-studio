@@ -2858,9 +2858,10 @@ export default function App() {
                 ]
               }
               frames={workcellRes?.frames || []}
+              conveyor={workcellRes?.conveyor}
               playing={workcellPlaying}
               speed={workcellSpeed}
-              minClearanceMm={workcellRes?.min_clearance_req_mm || 40}
+              minClearanceMm={workcellRes?.min_clearance_req_mm ?? workcellRes?.min_clearance_required_mm ?? 40}
               title={workcellRes ? `🏭 ${workcellRes.domain_name} (${workcellRes.n_arms}× 6-DOF)` : "🏭 Célula / Cadena de Brazos Robóticos (MuJoCo 4.0)"}
               subtitle={
                 workcellRes

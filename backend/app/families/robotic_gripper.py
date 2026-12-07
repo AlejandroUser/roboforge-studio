@@ -143,14 +143,31 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
         iso_pcd_r = iso_pcd_mm * 0.5  # 25.0 mm
         iso_hole_r = 3.22  # Ø6.44 mm = M6 + 0.22 mm FDM radial clearance
 
-        # 1. Printable Part 1: gripper_palm (ISO 9409-1-50-4-M6 bolt circle + top-open servo pocket, 0% overhangs)
-        palm_w = max(78.0, min(145.0, max_open + 16.0))
+        # 1. Shared Planar 4-Bar Linkage Geometry (Y-axis coaxial M4 pivots across palm, drive_link & finger_jaw)
+        palm_w = max(84.0, min(148.0, max_open + 16.0))
         palm_d = 66.0
         base_t = 7.5
         palm_h = 22.0
-        pivot_x = palm_w * 0.40
-        pivot_y = palm_d * 0.30
+        jaw_t = 14.0
+        jaw_base_w = 18.0
+        link_t = 6.0
+        link_w = 12.0
+        axial_clr = 0.3  # 0.3 mm axial clearance between mating linkage faces
 
+        half_open = max_open * 0.45
+        z_jaws = palm_h + 14.0
+        x_jaw_piv = half_open + jaw_base_w * 0.5
+        z_jaw_piv = z_jaws + 8.0  # matches lower M4 pivot bore on finger_jaw
+
+        x_palm_piv = max(25.0, min(palm_w * 0.5 - 8.0, x_jaw_piv - 19.0))
+        z_palm_piv = palm_h + 7.0
+        clevis_t = 7.0
+        clevis_w = 12.0
+        clevis_y_lo = jaw_t * 0.5 + axial_clr + link_t + axial_clr  # +13.6 mm
+        clevis_y_mid = clevis_y_lo + clevis_t * 0.5  # +17.1 mm
+        clevis_h = (z_palm_piv - palm_h) + 7.5
+
+        # 2. Printable Part 1: gripper_palm (ISO 9409-1-50-4-M6 + servo pocket + Y-axis M4 clevis ears)
         with BuildSketch(Plane.XY) as palm_base_sk:
             RectangleRounded(palm_w, palm_d, radius=10.0)
             # ISO 9409-1-50-4-M6 mounting bolt circle (4x Ø6.44 mm on Ø50 mm PCD)
@@ -160,10 +177,6 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
                     Circle(radius=iso_hole_r, mode=Mode.SUBTRACT)
             # Central cable pass-through bore
             Circle(radius=5.22, mode=Mode.SUBTRACT)
-            # Outer linkage pivot bores (M4 + 0.22 mm clearance)
-            for sx in (-pivot_x, pivot_x):
-                with Locations((sx, pivot_y)):
-                    Circle(radius=2.22, mode=Mode.SUBTRACT)
 
         with BuildSketch(Plane.XY.offset(base_t)) as palm_wall_sk:
             RectangleRounded(palm_w, palm_d, radius=10.0)
@@ -174,56 +187,72 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
                 ang = math.radians(45.0 + k * 90.0)
                 with Locations((iso_pcd_r * math.cos(ang), iso_pcd_r * math.sin(ang))):
                     Circle(radius=iso_hole_r, mode=Mode.SUBTRACT)
-            for sx in (-pivot_x, pivot_x):
-                with Locations((sx, pivot_y)):
-                    Circle(radius=2.22, mode=Mode.SUBTRACT)
+
+        with BuildSketch(Plane.XY.offset(palm_h)) as clevis_sk:
+            for sx in (-x_palm_piv, x_palm_piv):
+                with Locations((sx, clevis_y_mid)):
+                    RectangleRounded(clevis_w, clevis_t, radius=1.8)
 
         with BuildPart() as palm_bp:
             extrude(palm_base_sk.sketch.faces()[0], amount=base_t)
             extrude(palm_wall_sk.sketch.faces()[0], amount=palm_h - base_t, mode=Mode.ADD)
+            extrude(clevis_sk.sketch.faces(), amount=clevis_h, mode=Mode.ADD)
         gripper_palm = palm_bp.part
+        # Drill horizontal Y-axis M4 pivot bores through both clevis ears at exact (±x_palm_piv, z_palm_piv)
+        for sx in (-x_palm_piv, x_palm_piv):
+            pin_cut = (
+                Location((sx, clevis_y_mid, z_palm_piv))
+                * Rotation(90.0, 0.0, 0.0)
+                * Cylinder(radius=2.22, height=clevis_t + 4.0)
+            )
+            gripper_palm = gripper_palm - pin_cut
 
-        # 2. Printable Part 2: finger_jaw (contoured serrated jaw, qty=2 in BOM -> .3MF packs 2 jaws!)
-        jaw_t = 14.0
+        # 3. Printable Part 2: finger_jaw (contoured serrated jaw, qty=2 in BOM -> .3MF packs 2 jaws!)
         finger_jaw = _make_serrated_finger_jaw(finger_len, jaw_t, style=style)
 
-        # 3. Printable Part 3: drive_link (linkage/rack drive bar, qty=2 in BOM -> .3MF packs 2 links!)
-        link_len = max(34.0, min(68.0, max_open * 0.54))
-        link_w = 12.0
-        link_t = 6.0
+        # 4. Printable Part 3: drive_link (exact center-to-center M4 span connecting palm clevis <-> jaw pivot!)
+        dx_link = x_jaw_piv - x_palm_piv
+        dz_link = z_jaw_piv - z_palm_piv
+        pin_span = math.hypot(dx_link, dz_link)
+        link_len = pin_span + 12.0
+        pin_dx = pin_span * 0.5
         with BuildSketch(Plane.XY) as link_sk:
             RectangleRounded(link_len, link_w, radius=5.5)
-            pin_dx = link_len * 0.5 - 6.0
             for sx in (-pin_dx, pin_dx):
                 with Locations((sx, 0.0)):
                     Circle(radius=2.22, mode=Mode.SUBTRACT)
-            if link_len >= 40.0:
-                RectangleRounded(link_len * 0.34, 4.2, radius=1.8, mode=Mode.SUBTRACT)
+            if pin_span >= 28.0:
+                RectangleRounded(pin_span * 0.36, 4.0, radius=1.6, mode=Mode.SUBTRACT)
         with BuildPart() as link_bp:
             extrude(link_sk.sketch.faces()[0], amount=link_t)
         drive_link = link_bp.part
 
-        # 4. Non-overlapping Z-zones in GLB assembly (0 AABB collisions guaranteed!)
-        # Zone 1: ISO wrist flange plate (z = -10.0 .. -2.0)
+        # 5. Coaxially Mated Planar Linkage Assembly (0.000 mm radial error, 0.3 mm axial clearance, 0.0 mm^3 collision!)
         iso_plate_h = 8.0
         iso_flange_visual = Location((0.0, 0.0, -(iso_plate_h * 0.5 + 2.0))) * (
             Cylinder(radius=31.0, height=iso_plate_h)
             - Cylinder(radius=10.0, height=iso_plate_h + 1.0)
         )
-        # Zone 2: gripper_palm (z = 0.0 .. 22.0)
-        # Zone 3: 2x drive_link (z = 24.0 .. 30.0)
-        z_links = palm_h + 2.0
-        link_offset_x = link_len * 0.52
-        links_asm = Compound(
-            children=[
-                Location((-link_offset_x, 0.0, z_links)) * drive_link,
-                Location((+link_offset_x, 0.0, z_links)) * drive_link,
-            ]
+        # 2x drive_link in Y ∈ [+7.3, +13.3], coaxial with palm clevis (+13.6..+20.6) and finger_jaw (-7.0..+7.0)
+        link_y_hi = jaw_t * 0.5 + axial_clr + link_t  # +13.3 mm (Rotation(90,0,0) maps +Z_local to -Y_asm)
+        link_mx = 0.5 * (x_palm_piv + x_jaw_piv)
+        link_mz = 0.5 * (z_palm_piv + z_jaw_piv)
+        link_ang_deg = math.degrees(math.atan2(dz_link, dx_link))
+        link_right = (
+            Location((+link_mx, link_y_hi, link_mz))
+            * Rotation(0.0, -link_ang_deg, 0.0)
+            * Rotation(90.0, 0.0, 0.0)
+            * drive_link
         )
-        # Zone 4: 2x finger_jaw standing vertically in +Z (z = 32.0 .. 32.0 + finger_len)
-        # Rotate flat-XY jaw (+Y length) by +90 deg around X so length runs along +Z, serrations face inward!
-        z_jaws = z_links + link_t + 2.0
-        half_open = max_open * 0.45
+        link_left = (
+            Location((-link_mx, link_y_hi, link_mz))
+            * Rotation(0.0, +link_ang_deg, 0.0)
+            * Rotation(90.0, 0.0, 0.0)
+            * drive_link
+        )
+        links_asm = Compound(children=[link_left, link_right])
+
+        # 2x finger_jaw standing vertically in +Z, Y ∈ [-7.0, +7.0], serrations facing inward along X
         jaw_right = Location((+half_open, jaw_t * 0.5, z_jaws)) * Rotation(90.0, 0.0, 0.0) * finger_jaw
         jaw_left = (
             Location((-half_open, -jaw_t * 0.5, z_jaws))

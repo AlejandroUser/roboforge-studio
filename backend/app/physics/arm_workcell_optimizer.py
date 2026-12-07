@@ -28,6 +28,8 @@ def _is_feasible(sim: dict[str, Any], domain: dict[str, Any]) -> bool:
         return False
     if sim["min_interarm_dist_mm"] < float(domain["min_clearance_mm"]):
         return False
+    if float(sim.get("min_env_clearance_mm", 100.0)) <= 0.0:
+        return False
     if sim["torque_sf"] < 1.35:
         return False
     if sim["peak_tcp_speed_ms"] > float(domain["max_tcp_speed_ms"]) * 1.02:
@@ -37,12 +39,18 @@ def _is_feasible(sim: dict[str, Any], domain: dict[str, Any]) -> bool:
     return True
 
 
-def _objective_cost(sim: dict[str, Any], domain: dict[str, Any]) -> float:
-    """Lower is better. Maximizes PPH + line balance, enforces all safety/physics constraints."""
+def _objective_cost(
+    sim: dict[str, Any],
+    domain: dict[str, Any],
+    baseline_clearance_mm: float = 0.0,
+) -> float:
+    """Lower is better. Maximizes PPH + line balance, enforces all safety/physics constraints
+    and penalizes clearance degradation below baseline."""
     pph = float(sim["parts_per_hour"])
     balance = float(sim["line_balance_pct"])
     energy = float(sim["energy_wh_cycle"])
     d_min = float(sim["min_interarm_dist_mm"])
+    d_env = float(sim.get("min_env_clearance_mm", 100.0))
     d_req = float(domain["min_clearance_mm"])
     sf = float(sim["torque_sf"])
     v_tcp = float(sim["peak_tcp_speed_ms"])
@@ -53,11 +61,20 @@ def _objective_cost(sim: dict[str, Any], domain: dict[str, Any]) -> float:
     clearance_bonus = min(60.0, max(0.0, d_min - d_req)) * 1.5
     cost = -pph - 3.0 * balance - clearance_bonus + 35.0 * energy
 
+    # W-07: Explicit penalty when clearance drops below baseline without ample safety margin
+    if baseline_clearance_mm > 0.0 and d_min < baseline_clearance_mm:
+        drop_mm = baseline_clearance_mm - d_min
+        cost += 14.0 * drop_mm
+        if d_min < d_req * 1.35:
+            cost += 50.0 * (d_req * 1.35 - d_min)
+
     # Smooth hinge penalties for constraint violations
     if col > 0:
         cost += 50000.0 * col
     if d_min < d_req:
         cost += 600.0 * (d_req - d_min) + 5000.0
+    if d_env <= 0.0:
+        cost += 30000.0
     if sf < 1.35:
         cost += 20000.0 * (1.35 - sf) + 5000.0
     if v_tcp > v_max:
@@ -100,15 +117,16 @@ def optimize_workcell(
 
     def_spacing = float(before["base_spacing_m"])
     def_cycle = float(before["cycle_time_s"])
+    baseline_clearance_mm = float(before["min_interarm_dist_mm"])
 
-    sp_lo = max(0.38, def_spacing * 0.80)
+    sp_lo = max(0.38, def_spacing * 0.85)
     sp_hi = def_spacing * 1.32
     cy_lo = max(1.05, def_cycle * (0.82 if domain["iso15066_required"] else 0.62))
     cy_hi = def_cycle * 1.25
     ph_lo, ph_hi = 0.0, 0.50
 
     eval_count = 0
-    best_cost = _objective_cost(before, domain)
+    best_cost = _objective_cost(before, domain, baseline_clearance_mm)
     best_feasible = _is_feasible(before, domain)
     best_vec = np.array(
         [
@@ -138,7 +156,7 @@ def optimize_workcell(
             dist_check_stride=32,
         )
         eval_count += 1
-        cost = _objective_cost(sim, domain)
+        cost = _objective_cost(sim, domain, baseline_clearance_mm)
         feas = _is_feasible(sim, domain)
 
         # Prefer feasible over infeasible; among equal feasibility, prefer lower cost
@@ -158,17 +176,17 @@ def optimize_workcell(
             oob += 5000.0 * abs(vec[2] - cy)
         return cost + oob
 
-    # 2. Stage 1: Fast structured candidate sweep (~10 candidates)
+    # 2. Stage 1: Fast structured candidate sweep (~8 candidates preserving/improving clearance)
     if n_arms >= 2:
         stage1_candidates = [
-            (def_spacing * 1.06, 0.33, def_cycle * 0.78),
-            (def_spacing * 1.12, 0.38, def_cycle * 0.72),
-            (def_spacing * 1.18, 0.44, def_cycle * 0.68),
-            (def_spacing * 1.02, 0.25, def_cycle * 0.84),
-            (def_spacing * 1.10, 0.50, def_cycle * 0.76),
-            (def_spacing * 0.94, 0.42, def_cycle * 0.80),
-            (def_spacing * 1.24, 0.34, def_cycle * 0.70),
-            (def_spacing * 1.15, 0.20, def_cycle * 0.88),
+            (def_spacing * 1.06, 0.22, def_cycle * 0.78),
+            (def_spacing * 1.12, 0.18, def_cycle * 0.72),
+            (def_spacing * 1.18, 0.12, def_cycle * 0.68),
+            (def_spacing * 1.04, 0.26, def_cycle * 0.84),
+            (def_spacing * 1.10, 0.08, def_cycle * 0.76),
+            (def_spacing * 1.00, 0.15, def_cycle * 0.80),
+            (def_spacing * 1.24, 0.20, def_cycle * 0.70),
+            (def_spacing * 1.15, 0.30, def_cycle * 0.86),
         ]
     else:
         stage1_candidates = [

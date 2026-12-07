@@ -32,6 +32,39 @@ def _solid_to_mesh(solid: Part | Compound) -> trimesh.Trimesh:
                 pass
 
 
+def _points_inside_mesh_numpy(mesh: trimesh.Trimesh, pts: np.ndarray) -> np.ndarray:
+    """Pure-numpy Möller-Trumbore ray-cast point-in-mesh check (no rtree/pyembree required)."""
+    tris = np.asarray(mesh.triangles, dtype=np.float64)
+    if len(tris) == 0 or len(pts) == 0:
+        return np.zeros(len(pts), dtype=bool)
+    v0 = tris[:, 0, :]
+    e1 = tris[:, 1, :] - v0
+    e2 = tris[:, 2, :] - v0
+    # Irrational ray direction avoids hitting shared triangle edges/vertices
+    d = np.array([0.81915204, 0.45399050, 0.35020738], dtype=np.float64)
+    h = np.cross(np.broadcast_to(d, e2.shape), e2)
+    a = np.einsum("ij,ij->i", e1, h)
+    valid = np.abs(a) > 1e-10
+    v0, e1, e2, h, a = v0[valid], e1[valid], e2[valid], h[valid], a[valid]
+    f = 1.0 / a
+    inside = np.zeros(len(pts), dtype=bool)
+    for idx, p in enumerate(pts):
+        s = p - v0
+        u = f * np.einsum("ij,ij->i", s, h)
+        m = (u >= 0.0) & (u <= 1.0)
+        if not np.any(m):
+            continue
+        q = np.cross(s[m], e1[m])
+        v = f[m] * np.einsum("ij,j->i", q, d)
+        m2 = (v >= 0.0) & (u[m] + v <= 1.0)
+        if not np.any(m2):
+            continue
+        t = f[m][m2] * np.einsum("ij,ij->i", e2[m][m2], q[m2])
+        hits = int(np.sum(t > 1e-6))
+        inside[idx] = (hits % 2) == 1
+    return inside
+
+
 def _aabb_overlap_ratio(bounds_a: np.ndarray, bounds_b: np.ndarray) -> float:
     inter_min = np.maximum(bounds_a[0], bounds_b[0])
     inter_max = np.minimum(bounds_a[1], bounds_b[1])
@@ -221,10 +254,11 @@ def audit_assembly_dfm(
                         pts = smaller.vertices[::step] * 0.98 + c * 0.02
                         pts = np.vstack([pts, c.reshape(1, 3)])
                         try:
-                            inside_frac = float(np.mean(larger.contains(pts)))
-                            effective = ratio if inside_frac >= 0.35 else min(ratio, inside_frac)
+                            inside_mask = larger.contains(pts)
                         except Exception:
-                            effective = ratio
+                            inside_mask = _points_inside_mesh_numpy(larger, pts)
+                        inside_frac = float(np.mean(inside_mask))
+                        effective = ratio if inside_frac >= 0.35 else min(ratio, inside_frac)
                     else:
                         effective = ratio
                     if effective > max_real_ratio:

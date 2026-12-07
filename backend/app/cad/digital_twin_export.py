@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import shutil
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -67,8 +68,8 @@ def _infer_joints_for_family(family_id: str, metrics: dict[str, Any]) -> list[di
         return [{"name": "qdd_output_joint", "parent": "base_link", "child": "output_flange", "xyz": (0.0, 0.0, 0.025), "axis": (0, 0, 1), "type": "continuous", "size": (0.07, 0.07, 0.015), "mass": 0.12}]
     if fid == "robotic_gripper":
         return [
-            {"name": "left_finger_joint", "parent": "base_link", "child": "left_finger", "xyz": (0.0, 0.025, 0.045), "axis": (0, 1, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
-            {"name": "right_finger_joint", "parent": "base_link", "child": "right_finger", "xyz": (0.0, -0.025, 0.045), "axis": (0, -1, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
+            {"name": "left_finger_joint", "parent": "base_link", "child": "left_finger", "xyz": (-0.025, 0.0, 0.045), "axis": (-1, 0, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
+            {"name": "right_finger_joint", "parent": "base_link", "child": "right_finger", "xyz": (0.025, 0.0, 0.045), "axis": (1, 0, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
         ]
     return [{"name": "gimbal_pitch_joint", "parent": "base_link", "child": "payload_cradle", "xyz": (0.0, 0.0, 0.04), "axis": (0, 1, 0), "limit": (-1.57, 1.57), "size": (0.06, 0.06, 0.04), "mass": 0.15}]
 
@@ -197,10 +198,22 @@ def export_ros2_package_files(
     pkg_name = "".join(c if c.isalnum() or c == "_" else "_" for c in f"roboforge_{family_id}_{preset_id}").lower()
     pkg_root = Path(output_dir) / "ros2_pkg"
     launch_dir = pkg_root / "launch"
+    urdf_dir = pkg_root / "urdf"
+    meshes_dir = pkg_root / "meshes"
     pkg_root.mkdir(parents=True, exist_ok=True)
     launch_dir.mkdir(parents=True, exist_ok=True)
+    urdf_dir.mkdir(parents=True, exist_ok=True)
+    meshes_dir.mkdir(parents=True, exist_ok=True)
 
     urdf_name = Path(urdf_path).name if urdf_path else "robot_model.urdf"
+    copied_urdf_path = urdf_dir / urdf_name
+    if urdf_path and Path(urdf_path).exists():
+        shutil.copy2(Path(urdf_path), copied_urdf_path)
+
+    src_mesh_path = Path(output_dir) / stl_filename
+    copied_mesh_path = meshes_dir / stl_filename
+    if src_mesh_path.exists():
+        shutil.copy2(src_mesh_path, copied_mesh_path)
 
     package_xml_path = pkg_root / "package.xml"
     package_xml = f"""<?xml version="1.0"?>
@@ -208,12 +221,15 @@ def export_ros2_package_files(
 <package format="3">
   <name>{pkg_name}</name>
   <version>1.0.0</version>
-  <description>RoboForge Studio Pro v25.0 ROS 2 robot description package ({family_id}/{preset_id}, mesh {stl_filename}).</description>
+  <description>RoboForge Studio Pro v25.1 ROS 2 robot description package ({family_id}/{preset_id}, mesh {stl_filename}).</description>
   <maintainer email="engineering@roboforge.local">RoboForge Studio Pro</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>joint_state_publisher_gui</exec_depend>
   <exec_depend>rviz2</exec_depend>
@@ -280,4 +296,9 @@ def generate_launch_description() -> LaunchDescription:
 '''
     launch_path.write_text(launch_py, encoding="utf-8")
 
-    return [package_xml_path, cmake_path, launch_path]
+    exported = [package_xml_path, cmake_path, launch_path]
+    if copied_urdf_path.exists():
+        exported.append(copied_urdf_path)
+    if copied_mesh_path.exists():
+        exported.append(copied_mesh_path)
+    return exported

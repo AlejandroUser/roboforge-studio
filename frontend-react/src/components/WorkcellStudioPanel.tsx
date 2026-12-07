@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import type { WorkcellArmMeta, WorkcellFrame } from "./WorkcellViewport";
+import type { WorkcellArmMeta, WorkcellConveyorMeta, WorkcellFrame } from "./WorkcellViewport";
 
 export interface WorkcellDomainInfo {
   id: string;
@@ -9,6 +9,7 @@ export interface WorkcellDomainInfo {
   icon: string;
   default_n_arms: number;
   default_payload_kg: number;
+  payload_kg?: number;
   default_spacing_m: number;
   default_cycle_s: number;
   min_clearance_mm: number;
@@ -29,12 +30,15 @@ export interface WorkcellSimResult {
   torque_sf: number;
   energy_wh_cycle: number;
   min_interarm_dist_mm: number;
+  min_env_clearance_mm?: number;
   min_clearance_req_mm: number;
+  min_clearance_required_mm?: number;
   collision_events: number;
   peak_tcp_speed_ms: number;
   peak_kinetic_energy_j: number;
   iso15066_ok: boolean;
   sim_elapsed_ms: number;
+  conveyor?: WorkcellConveyorMeta | null;
   arms_meta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
   mjcf_url?: string | null;
@@ -46,12 +50,12 @@ export interface WorkcellSimResult {
 }
 
 const FALLBACK_DOMAINS: WorkcellDomainInfo[] = [
-  { id: "pick_and_place", name: "Pick-and-Place / Electrónica", subtitle: "Alta velocidad · Banda sincronizada", icon: "⚡", default_n_arms: 3, default_payload_kg: 0.8, default_spacing_m: 0.56, default_cycle_s: 2.6, min_clearance_mm: 40, iso15066_required: false },
-  { id: "palletizing", name: "Paletizado / Logística", subtitle: "Carga pesada 12 kg · Zona compartida", icon: "📦", default_n_arms: 2, default_payload_kg: 12.0, default_spacing_m: 0.85, default_cycle_s: 3.4, min_clearance_mm: 80, iso15066_required: false },
-  { id: "welding", name: "Soldadura / Sellado Sincronizado", subtitle: "Velocidad TCP constante ±2%", icon: "🔥", default_n_arms: 2, default_payload_kg: 3.5, default_spacing_m: 0.72, default_cycle_s: 3.8, min_clearance_mm: 50, iso15066_required: false },
-  { id: "lab_medical", name: "Laboratorio / Médico (Cobot)", subtitle: "Mínimo jerk · ISO/TS 15066", icon: "🧪", default_n_arms: 3, default_payload_kg: 0.5, default_spacing_m: 0.54, default_cycle_s: 4.0, min_clearance_mm: 50, iso15066_required: true },
-  { id: "heavy_industrial", name: "Industrial Pesado / CNC", subtitle: "20 kg · Machine Tending", icon: "🏭", default_n_arms: 3, default_payload_kg: 20.0, default_spacing_m: 0.95, default_cycle_s: 3.6, min_clearance_mm: 90, iso15066_required: false },
-  { id: "harsh_env", name: "Submarino / 0-G Espacial", subtitle: "Cero gravedad / Arrastre hidro", icon: "🛰️", default_n_arms: 2, default_payload_kg: 5.0, default_spacing_m: 0.68, default_cycle_s: 4.0, min_clearance_mm: 60, iso15066_required: false },
+  { id: "pick_and_place", name: "Pick-and-Place / Electrónica", subtitle: "Alta velocidad · Banda sincronizada", icon: "⚡", default_n_arms: 3, default_payload_kg: 0.8, payload_kg: 0.8, default_spacing_m: 0.48, default_cycle_s: 2.4, min_clearance_mm: 40, iso15066_required: false },
+  { id: "palletizing", name: "Paletizado / Logística", subtitle: "Carga pesada 12 kg · Zona compartida", icon: "📦", default_n_arms: 3, default_payload_kg: 12.0, payload_kg: 12.0, default_spacing_m: 0.86, default_cycle_s: 3.4, min_clearance_mm: 80, iso15066_required: false },
+  { id: "welding", name: "Soldadura / Sellado Sincronizado", subtitle: "Velocidad TCP constante ±2%", icon: "🔥", default_n_arms: 3, default_payload_kg: 3.5, payload_kg: 3.5, default_spacing_m: 0.78, default_cycle_s: 3.4, min_clearance_mm: 50, iso15066_required: false },
+  { id: "lab_medical", name: "Laboratorio / Médico (Cobot)", subtitle: "Mínimo jerk · ISO/TS 15066", icon: "🧪", default_n_arms: 2, default_payload_kg: 0.5, payload_kg: 0.5, default_spacing_m: 0.56, default_cycle_s: 3.6, min_clearance_mm: 50, iso15066_required: true },
+  { id: "heavy_industrial", name: "Industrial Pesado / CNC", subtitle: "20 kg · Machine Tending", icon: "🏭", default_n_arms: 3, default_payload_kg: 20.0, payload_kg: 20.0, default_spacing_m: 0.98, default_cycle_s: 3.8, min_clearance_mm: 90, iso15066_required: false },
+  { id: "harsh_env", name: "Submarino / 0-G Espacial", subtitle: "Cero gravedad / Arrastre hidro", icon: "🛰️", default_n_arms: 2, default_payload_kg: 5.0, payload_kg: 5.0, default_spacing_m: 0.76, default_cycle_s: 3.5, min_clearance_mm: 60, iso15066_required: false },
 ];
 
 export interface WorkcellSidebarProps {
@@ -90,10 +94,10 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
 
   const selectDomain = (d: WorkcellDomainInfo) => {
     setDomainId(d.id);
-    setNArms(d.default_n_arms);
-    setPayloadKg(d.default_payload_kg);
-    setSpacingM(d.default_spacing_m);
-    setCycleS(d.default_cycle_s);
+    setNArms(d.default_n_arms ?? 3);
+    setPayloadKg(d.default_payload_kg ?? d.payload_kg ?? 1.0);
+    setSpacingM(d.default_spacing_m ?? 0.56);
+    setCycleS(d.default_cycle_s ?? 2.6);
   };
 
   const runSim = async () => {
@@ -123,11 +127,13 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     setBusy("opt");
     onStatus?.(`Optimizando layout (x,y) + desfases + ciclo en MuJoCo 4.0 (${nArms} brazos)...`);
     try {
-      const res = await api.optimizeWorkcell({
+      const res = await (api.optimizeWorkcell as (body: Record<string, unknown>) => ReturnType<typeof api.optimizeWorkcell>)({
         domain_id: domainId,
         n_arms: nArms,
         mode: nArms === 1 ? "solo" : "chain_sequential",
         payload_kg: payloadKg,
+        base_spacing_m: spacingM,
+        cycle_time_s: cycleS,
       });
       const merged: WorkcellSimResult = {
         ...res.after,
@@ -254,7 +260,8 @@ export const WorkcellInspector: React.FC<{ result: WorkcellSimResult | null }> =
     );
   }
 
-  const clearanceOk = result.collision_events === 0 && result.min_interarm_dist_mm >= result.min_clearance_req_mm;
+  const reqClearanceMm = result.min_clearance_req_mm ?? result.min_clearance_required_mm ?? 40;
+  const clearanceOk = result.collision_events === 0 && result.min_interarm_dist_mm >= reqClearanceMm;
 
   return (
     <>
