@@ -1525,6 +1525,210 @@ def run_live_calculix_heatmap_case(
     }
 
 
+def run_vtol_aeroelastic_vlm_calculix(
+    material_id: str = "pa12_cf",
+    load_factor_g: float = 4.0,
+    out_dir: Path | str | None = None,
+    design_hash: str = "v25aero000000001",
+) -> dict[str, Any]:
+    """RoboForge v25.0 — Coupled AeroSandbox 3D VLM -> CalculiX 2.22 Aeroelasticity (*STATIC + *BUCKLE).
+
+    1. Runs AeroSandbox `VortexLatticeMethod` on the VTOL tapered `NACA 4412` wing at +N*G maneuver speed V_A
+       to obtain the real 3D spanwise lift distribution L'(y), CL, L/D, and total lift.
+    2. Maps the exact VLM spanwise lift distribution (inboard distributed lift + outboard shear transfer)
+       onto the hollow `NACA 4412` wing root STL (`part_wing_section_root_1.stl`) inside CalculiX 2.22.
+    3. Runs linear static (*STATIC) + eigenvalue skin buckling (*BUCKLE) and exports
+       `calculix_vtol_aeroelastic_heatmap.glb`.
+    """
+    import aerosandbox as asb
+
+    from ..families.vtol_tiltrotor import VtolTiltRotorPlugin
+    from ..schemas import ProjectGenerateRequest
+
+    ccx_bin = find_calculix_binary()
+    mats = _load_materials()
+    mat = mats.get(material_id) or mats["pa12_cf"]
+    printer = {"name": "Bambu X1C", "bed_x_mm": 256.0, "bed_y_mm": 256.0, "bed_z_mm": 256.0}
+
+    if out_dir is None:
+        base_out = Path(tempfile.gettempdir()) / "roboforge_v25_aeroelastic" / design_hash
+    else:
+        base_out = Path(out_dir)
+    base_out.mkdir(parents=True, exist_ok=True)
+    ccx_work = base_out / "ccx_aeroelastic"
+    ccx_work.mkdir(parents=True, exist_ok=True)
+
+    # 1. Generate hollow NACA 4412 VTOL wing root STL
+    plugin = VtolTiltRotorPlugin()
+    gen = plugin.generate(
+        ProjectGenerateRequest(
+            family_id="vtol_tiltrotor",
+            preset_id="vtol_stealth_1300",
+            material_id=material_id,
+            printer_id="bambu_x1c",
+            params={},
+        ),
+        mat,
+        printer,
+        base_out,
+        design_hash,
+    )
+    stl_path = base_out / "part_wing_section_root_1.stl"
+    if not stl_path.exists():
+        stl_path = base_out / "part_wing_section_root.stl"
+    if not stl_path.exists():
+        raise FileNotFoundError(f"VTOL hollow wing root STL not found in {base_out}")
+
+    auw_g = float(gen.metrics.get("auw_mass_g", 2300.0))
+    n_g = max(1.0, float(load_factor_g))
+    target_total_lift_n = (auw_g / 1000.0) * 9.80665 * n_g
+
+    # 2. AeroSandbox 3D Vortex Lattice Method (VLM) on exact VTOL NACA 4412 tapered wing (b = 1.30 m)
+    b_half_m = 0.65
+    c_root_m = 0.190
+    c_tip_m = 0.114
+    af = asb.Airfoil("naca4412")
+    wing = asb.Wing(
+        name="VTOL_NACA4412_MainWing",
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0.0, 0.0, 0.0], chord=c_root_m, airfoil=af),
+            asb.WingXSec(xyz_le=[0.04, b_half_m, 0.02], chord=c_tip_m, airfoil=af),
+        ],
+    )
+    airplane = asb.Airplane(name="RoboForge_VTOL_1300", wings=[wing])
+
+    # Solve reference speed, then scale to exact +N*G maneuver speed V_A where VLM Lift == target_total_lift_n
+    alpha_maneuver_deg = 8.0
+    v_ref = 20.0
+    vlm_ref = asb.VortexLatticeMethod(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=v_ref, alpha=alpha_maneuver_deg, beta=0.0),
+        spanwise_resolution=14,
+        chordwise_resolution=4,
+    )
+    res_ref = vlm_ref.run()
+    l_ref = max(float(res_ref["L"]), 1.0)
+    v_maneuver_ms = v_ref * math.sqrt(target_total_lift_n / l_ref)
+
+    vlm = asb.VortexLatticeMethod(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=v_maneuver_ms, alpha=alpha_maneuver_deg, beta=0.0),
+        spanwise_resolution=14,
+        chordwise_resolution=4,
+    )
+    vlm_res = vlm.run()
+    vlm_cl = float(vlm_res["CL"])
+    vlm_cd_ind = float(vlm_res["CD"])
+    vlm_cd_total = vlm_cd_ind + 0.018  # Induced drag (VLM) + NACA 4412 profile/fuselage CD0
+    vlm_ld = vlm_cl / max(vlm_cd_total, 1e-4)
+    vlm_total_lift_n = float(vlm_res["L"])
+
+    # Extract 3D starboard spanwise lift distribution L'(y) from VLM vortex panels (y >= 0)
+    vc = np.asarray(vlm.vortex_centers, dtype=np.float64)
+    fg = np.asarray(vlm.forces_geometry, dtype=np.float64)
+    stbd_mask = vc[:, 1] >= 0.0
+    y_panels_mm = vc[stbd_mask, 1] * 1000.0
+    fz_panels_n = np.maximum(fg[stbd_mask, 2], 0.0)
+    # Normalize starboard lift sum to exact 0.5 * vlm_total_lift_n
+    half_lift_n = 0.5 * vlm_total_lift_n
+    if float(np.sum(fz_panels_n)) > 1e-6:
+        fz_panels_n = fz_panels_n * (half_lift_n / float(np.sum(fz_panels_n)))
+
+    # Bin spanwise lift into 14 stations along [0, b_half_mm] for smooth interpolation onto FEA nodes
+    b_half_mm = b_half_m * 1000.0
+    n_bins = 14
+    bin_edges = np.linspace(0.0, b_half_mm, n_bins + 1)
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    bin_lift_n = np.zeros(n_bins, dtype=np.float64)
+    for yp, fz in zip(y_panels_mm, fz_panels_n):
+        bi = min(n_bins - 1, max(0, int(np.searchsorted(bin_edges, yp, side="right") - 1)))
+        bin_lift_n[bi] += fz
+
+    # 3. Map exact VLM spanwise load onto hollow wing root STL (printed upright: Z = spanwise y in [0, L_seg])
+    def _fix_wing_root(pts: np.ndarray) -> np.ndarray:
+        z_min = float(np.min(pts[:, 2]))
+        return pts[:, 2] <= z_min + 6.0
+
+    def _cload_vlm_aeroelastic(pts: np.ndarray) -> list[tuple[int, int, float]]:
+        z_min = float(np.min(pts[:, 2]))
+        z_max = float(np.max(pts[:, 2]))
+        seg_len_mm = max(10.0, z_max - z_min)
+
+        # Inboard lift directly acting on this root segment (y <= seg_len_mm) vs outboard shear transfer (y > seg_len_mm)
+        inboard_mask = bin_centers <= seg_len_mm
+        inboard_lift_n = float(np.sum(bin_lift_n[inboard_mask]))
+        outboard_lift_n = float(np.sum(bin_lift_n[~inboard_mask]))
+
+        loads: dict[int, float] = {}
+
+        # (a) Distribute inboard VLM spanwise lift L'(y) along root segment nodes (z > z_min + 8 mm)
+        span_idx = np.where(pts[:, 2] > z_min + 8.0)[0]
+        if len(span_idx) > 0 and inboard_lift_n > 0.0:
+            y_local = pts[span_idx, 2] - z_min
+            w = np.interp(y_local, bin_centers, bin_lift_n, left=bin_lift_n[0], right=0.0)
+            w = np.maximum(w, 1e-6)
+            w /= float(np.sum(w))
+            for idx, wi in zip(span_idx, w):
+                nid = int(idx) + 1
+                loads[nid] = loads.get(nid, 0.0) + inboard_lift_n * float(wi)
+
+        # (b) Apply outboard wing VLM shear load at the outboard splice face (z >= z_max - 12 mm)
+        tip_idx = np.where(pts[:, 2] >= z_max - 12.0)[0]
+        if len(tip_idx) > 0 and outboard_lift_n > 0.0:
+            f_tip = outboard_lift_n / float(len(tip_idx))
+            for idx in tip_idx:
+                nid = int(idx) + 1
+                loads[nid] = loads.get(nid, 0.0) + f_tip
+
+        # DOF 2 (+Y) is normal to chord plane in upright print orientation
+        return [(nid, 2, float(f_val)) for nid, f_val in loads.items()]
+
+    mesh_res, fea_res = run_calculix_static_and_buckle(
+        stl_path=stl_path,
+        work_dir=ccx_work,
+        job_name="vtol_aeroelastic_vlm",
+        material=mat,
+        max_elem_size_mm=6.0,
+        fixed_node_selector=_fix_wing_root,
+        cload_fn=_cload_vlm_aeroelastic,
+        run_buckle=True,
+        run_frequency=False,
+        use_orthotropic=True,
+    )
+
+    frd_path = ccx_work / "vtol_aeroelastic_vlm_static.frd"
+    glb_name = "calculix_vtol_aeroelastic_heatmap.glb"
+    glb_path = base_out / glb_name
+    if fea_res.success and frd_path.exists():
+        export_frd_von_mises_glb(stl_path, frd_path, glb_path)
+
+    return {
+        "case_id": "vtol_aeroelastic_vlm",
+        "label": f"Aeroelasticidad VTOL NACA 4412 (AeroSandbox VLM +{n_g:.1f}G -> CalculiX *STATIC + *BUCKLE)",
+        "material_id": material_id,
+        "design_hash": design_hash,
+        "load_factor_g": round(n_g, 2),
+        "vlm_maneuver_speed_ms": round(v_maneuver_ms, 2),
+        "vlm_cl": round(vlm_cl, 3),
+        "vlm_ld": round(vlm_ld, 2),
+        "vlm_total_lift_n": round(vlm_total_lift_n, 2),
+        "peak_von_mises_mpa": round(fea_res.peak_von_mises_mpa, 2),
+        "p99_von_mises_mpa": round(fea_res.p99_von_mises_mpa, 2),
+        "sf_xy": round(fea_res.sf_calculix_xy, 2),
+        "sf_z": round(fea_res.sf_calculix_z, 2),
+        "buckle_lambda_cr": round(fea_res.lambda_cr, 2) if fea_res.lambda_cr is not None else None,
+        "max_disp_mm": round(fea_res.max_disp_mm, 3),
+        "glb_url": f"/api/files/{design_hash}/{glb_name}",
+        "glb_path": str(glb_path),
+        "n_nodes": mesh_res.n_nodes,
+        "n_elements": mesh_res.n_elements,
+        "solve_time_s": fea_res.solve_time_s,
+        "success": fea_res.success,
+        "solver": f"AeroSandbox {asb.__version__} VLM + CalculiX 2.22 ({ccx_bin.name}) + Gmsh {gmsh.__version__}",
+    }
+
+
 if __name__ == "__main__":
     default_out = Path(
         r"C:\Users\user\.gemini\antigravity\brain\8bcf58f4-462f-42c7-8d77-7df6008bd9f1\v20_benchmarks\calculix_benchmark.json"

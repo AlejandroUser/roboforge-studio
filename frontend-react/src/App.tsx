@@ -7,6 +7,8 @@ import { ProjectsInspector, ProjectsSidebar } from "./components/families/Projec
 import { AdversarialLabInspector, AdversarialLabSidebar } from "./components/AdversarialLabWorkspace";
 import { MissionDesignerModal } from "./components/MissionDesignerModal";
 import { OrganicStudioInspector, OrganicStudioSidebar } from "./components/OrganicStudioWorkspace";
+import { WorkcellInspector, WorkcellSidebar, type WorkcellSimResult } from "./components/WorkcellStudioPanel";
+import { WorkcellViewport } from "./components/WorkcellViewport";
 import { MechatronicsPanel } from "./components/MechatronicsPanel";
 import { ModularArmPanel } from "./components/ModularArmPanel";
 import { ParetoChart } from "./components/ParetoChart";
@@ -360,6 +362,9 @@ export default function App() {
   const [projectInitialMode, setProjectInitialMode] = useState<"families" | "simp3d">("families");
   // v14.0 Dedicated Organic Sculpting Studio state (6 domains)
   const [organicRes, setOrganicRes] = useState<OrganicStudioResponse | null>(null);
+  const [workcellRes, setWorkcellRes] = useState<WorkcellSimResult | null>(null);
+  const [workcellPlaying, setWorkcellPlaying] = useState(true);
+  const [workcellSpeed, setWorkcellSpeed] = useState(1);
   const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
   const [calculixHud, setCalculixHud] = useState<{
     label: string;
@@ -583,7 +588,7 @@ export default function App() {
   }, [structuralKey]);
 
   const runFea = async (overrideDir?: "y_inplane" | "z_outofplane", overrideDef?: number) => {
-    if (!genRes || !activeVariant || state.family === "arm" || state.family === "projects" || state.family === "organic" || state.family === "adversarial") return;
+    if (!genRes || !activeVariant || state.family === "arm" || state.family === "projects" || state.family === "organic" || state.family === "adversarial" || state.family === "workcell") return;
     const dir = overrideDir ?? loadDir;
     const def = overrideDef ?? deformScale;
     setBusyLabel("Resolviendo FEA 3D Ortotrópico + Modal + Pandeo...");
@@ -1593,7 +1598,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v24.0 · R3F</span>
+            <span className="brand-badge">PRO v25.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1605,6 +1610,7 @@ export default function App() {
                 ["projects", "Proyectos 3D"],
                 ["organic", "🧬 Esculpido Orgánico"],
                 ["adversarial", "⚔️ Lab Adversarial"],
+                ["workcell", "🏭 Célula / Cadena"],
               ] as Array<[FamilyId, string]>
             ).map(([fid, label]) => (
               <button
@@ -2605,6 +2611,20 @@ export default function App() {
             />
           )}
 
+          {state.family === "workcell" && (
+            <WorkcellSidebar
+              onResult={(res) => {
+                setWorkcellRes(res);
+                setWorkcellPlaying(true);
+              }}
+              playing={workcellPlaying}
+              speed={workcellSpeed}
+              onTogglePlay={() => setWorkcellPlaying((p) => !p)}
+              onSpeedChange={(s) => setWorkcellSpeed(s)}
+              onStatus={(msg) => showToast(msg)}
+            />
+          )}
+
           {state.family === "adversarial" && (
             <AdversarialLabSidebar
               materials={materials}
@@ -2777,6 +2797,7 @@ export default function App() {
             </button>
           </div>
 
+          {state.family !== "workcell" && (
           <div className="vp-hud">
             <strong>
               {state.family === "projects" && projectRes
@@ -2825,8 +2846,30 @@ export default function App() {
                           : "Listo"}
             </small>
           </div>
+          )}
 
-          <ViewportR3F
+          {state.family === "workcell" ? (
+            <WorkcellViewport
+              armsMeta={
+                workcellRes?.arms_meta || [
+                  { id: "arm_0", base_x: -0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+                  { id: "arm_1", base_x: 0.0, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+                  { id: "arm_2", base_x: 0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+                ]
+              }
+              frames={workcellRes?.frames || []}
+              playing={workcellPlaying}
+              speed={workcellSpeed}
+              minClearanceMm={workcellRes?.min_clearance_req_mm || 40}
+              title={workcellRes ? `🏭 ${workcellRes.domain_name} (${workcellRes.n_arms}× 6-DOF)` : "🏭 Célula / Cadena de Brazos Robóticos (MuJoCo 4.0)"}
+              subtitle={
+                workcellRes
+                  ? `${workcellRes.parts_per_hour.toFixed(0)} pzs/hr · Balanceo ${workcellRes.line_balance_pct.toFixed(1)}% · FS ${workcellRes.torque_sf.toFixed(2)}×`
+                  : "Pulsa ▶ Simular Célula o ⚡ Auto-Optimizar en el panel izquierdo"
+              }
+            />
+          ) : (
+            <ViewportR3F
             glbUrl={activeGlbUrl}
             secondaryGlbUrl={secondaryGlbUrl}
             ghostGlbUrl={showGhost ? ghostUrl : null}
@@ -2880,6 +2923,7 @@ export default function App() {
             onFitCamera={() => setCamPreset((c) => ({ view: "iso", nonce: c.nonce + 1 }))}
             cameraPreset={camPreset}
           />
+          )}
 
           {busyLabel && (
             <div className="vp-loader">
@@ -3135,6 +3179,7 @@ export default function App() {
           {state.family === "projects" && <ProjectsInspector result={projectRes} />}
           {state.family === "organic" && <OrganicStudioInspector result={organicRes} />}
           {state.family === "adversarial" && <AdversarialLabInspector result={advLabRes} />}
+          {state.family === "workcell" && <WorkcellInspector result={workcellRes} />}
 
           {state.family === "arm" && (
             <>

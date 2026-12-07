@@ -285,4 +285,37 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ design_hash, material_id }),
     }),
+
+  getWorkcellDomains: () =>
+    reqJson<{ domains: import("./components/WorkcellStudioPanel").WorkcellDomainInfo[] }>("/api/workcell/domains"),
+
+  simulateWorkcell: (body: {
+    domain_id: string;
+    n_arms: number;
+    mode: string;
+    payload_kg?: number;
+    base_spacing_m?: number;
+    cycle_time_s?: number;
+  }) =>
+    reqJson<import("./components/WorkcellStudioPanel").WorkcellSimResult>("/api/workcell/simulate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  optimizeWorkcell: (body: {
+    domain_id: string;
+    n_arms: number;
+    mode: string;
+    payload_kg?: number;
+  }) =>
+    reqJson<{
+      before: import("./components/WorkcellStudioPanel").WorkcellSimResult;
+      after: import("./components/WorkcellStudioPanel").WorkcellSimResult;
+      improvements: { throughput_gain_pct: number; clearance_gain_mm: number; energy_change_pct: number };
+      optimized_params: Record<string, any>;
+      mjcf_url?: string | null;
+    }>("/api/workcell/optimize", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };

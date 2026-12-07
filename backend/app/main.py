@@ -96,6 +96,7 @@ from .physics.profiles import (
     save_custom_printer,
 )
 from .routers.projects import router as projects_router
+from .routers.workcell import router as workcell_router
 from .schemas import (
     ArmAssemblyRequest,
     ArmAssemblyResponse,
@@ -184,6 +185,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(projects_router)
+app.include_router(workcell_router)
 
 
 @app.get("/api/health")

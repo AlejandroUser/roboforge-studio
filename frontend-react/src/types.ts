@@ -1,4 +1,4 @@
-export type FamilyId = "links" | "mounts" | "gears" | "arm" | "projects" | "organic" | "adversarial";
+export type FamilyId = "links" | "mounts" | "gears" | "arm" | "projects" | "organic" | "adversarial" | "workcell";
 
 export interface AdversarialLabRequest {
   preset_id: string;
@@ -651,7 +651,8 @@ export type ProjectFamilyId =
   | "quadruped_qdd"
   | "underwater_rov"
   | "actuator_qdd"
-  | "robotic_gripper";
+  | "robotic_gripper"
+  | "usv_catamaran";
 
 export interface ProjectPresetInfo {
   id: string;

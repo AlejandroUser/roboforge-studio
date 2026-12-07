@@ -21,7 +21,7 @@ def _estimate_mass_kg(metrics: dict[str, Any]) -> float:
     for key in ("total_mass_kg", "robot_mass_kg"):
         if isinstance(metrics.get(key), (int, float)) and float(metrics[key]) > 0:
             return float(metrics[key])
-    for key in ("auw_mass_g", "auw_g", "rov_mass_g", "total_mass_g", "actuator_mass_g", "gripper_mass_g", "mass_g"):
+    for key in ("auw_mass_g", "auw_g", "rov_mass_g", "usv_mass_g", "total_mass_g", "actuator_mass_g", "gripper_mass_g", "mass_g"):
         if isinstance(metrics.get(key), (int, float)) and float(metrics[key]) > 0:
             return float(metrics[key]) / 1000.0
     return 1.25
@@ -57,6 +57,11 @@ def _infer_joints_for_family(family_id: str, metrics: dict[str, Any]) -> list[di
         return [
             {"name": f"thruster_{i+1}_joint", "parent": "base_link", "child": f"thruster_{i+1}", "xyz": p, "axis": (1, 0, 0) if i < 4 else (0, 0, 1), "type": "continuous", "size": (0.07, 0.07, 0.025), "mass": 0.08}
             for i, p in enumerate(pts)
+        ]
+    if fid == "usv_catamaran":
+        return [
+            {"name": "port_thruster_joint", "parent": "base_link", "child": "port_thruster", "xyz": (-0.25, 0.15, 0.025), "axis": (1, 0, 0), "type": "continuous", "size": (0.04, 0.089, 0.089), "mass": 0.09},
+            {"name": "starboard_thruster_joint", "parent": "base_link", "child": "starboard_thruster", "xyz": (-0.25, -0.15, 0.025), "axis": (1, 0, 0), "type": "continuous", "size": (0.04, 0.089, 0.089), "mass": 0.09},
         ]
     if fid == "actuator_qdd":
         return [{"name": "qdd_output_joint", "parent": "base_link", "child": "output_flange", "xyz": (0.0, 0.0, 0.025), "axis": (0, 0, 1), "type": "continuous", "size": (0.07, 0.07, 0.015), "mass": 0.12}]
@@ -178,3 +183,101 @@ def export_urdf_and_mjcf(
     mjcf_path.write_text("\n".join(mj_lines), encoding="utf-8")
 
     return urdf_path, mjcf_path
+
+
+def export_ros2_package_files(
+    *,
+    family_id: str,
+    preset_id: str,
+    urdf_path: Path,
+    stl_filename: str,
+    output_dir: Path,
+) -> list[Path]:
+    """Generate a ready-to-build ROS 2 ament_cmake description package under `output_dir/ros2_pkg/`."""
+    pkg_name = "".join(c if c.isalnum() or c == "_" else "_" for c in f"roboforge_{family_id}_{preset_id}").lower()
+    pkg_root = Path(output_dir) / "ros2_pkg"
+    launch_dir = pkg_root / "launch"
+    pkg_root.mkdir(parents=True, exist_ok=True)
+    launch_dir.mkdir(parents=True, exist_ok=True)
+
+    urdf_name = Path(urdf_path).name if urdf_path else "robot_model.urdf"
+
+    package_xml_path = pkg_root / "package.xml"
+    package_xml = f"""<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>{pkg_name}</name>
+  <version>1.0.0</version>
+  <description>RoboForge Studio Pro v25.0 ROS 2 robot description package ({family_id}/{preset_id}, mesh {stl_filename}).</description>
+  <maintainer email="engineering@roboforge.local">RoboForge Studio Pro</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
+"""
+    package_xml_path.write_text(package_xml, encoding="utf-8")
+
+    cmake_path = pkg_root / "CMakeLists.txt"
+    cmake_txt = f"""cmake_minimum_required(VERSION 3.8)
+project({pkg_name})
+
+find_package(ament_cmake REQUIRED)
+
+install(
+  DIRECTORY urdf meshes launch
+  DESTINATION share/${{PROJECT_NAME}}
+)
+
+ament_package()
+"""
+    cmake_path.write_text(cmake_txt, encoding="utf-8")
+
+    launch_path = launch_dir / "display.launch.py"
+    launch_py = f'''"""ROS 2 launch file for {pkg_name} (robot_state_publisher + rviz2)."""
+
+from pathlib import Path
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description() -> LaunchDescription:
+    pkg_share = Path(get_package_share_directory("{pkg_name}"))
+    urdf_file = pkg_share / "urdf" / "{urdf_name}"
+    robot_description = urdf_file.read_text(encoding="utf-8") if urdf_file.exists() else ""
+
+    use_rviz = LaunchConfiguration("use_rviz")
+
+    return LaunchDescription([
+        DeclareLaunchArgument("use_rviz", default_value="true", description="Launch RViz2 visualization"),
+        Node(
+            package="robot_state_publisher",
+            executable="robot_state_publisher",
+            name="robot_state_publisher",
+            output="screen",
+            parameters=[{{"robot_description": robot_description}}],
+        ),
+        Node(
+            package="rviz2",
+            executable="rviz2",
+            name="rviz2",
+            output="screen",
+            condition=IfCondition(use_rviz),
+        ),
+    ])
+'''
+    launch_path.write_text(launch_py, encoding="utf-8")
+
+    return [package_xml_path, cmake_path, launch_path]

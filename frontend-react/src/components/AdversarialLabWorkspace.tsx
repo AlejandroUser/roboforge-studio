@@ -143,7 +143,7 @@ export const AdversarialLabSidebar: React.FC<AdversarialLabSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>⚔️ Laboratorio Adversarial</span>
-        <span className="badge-tag">v24.0</span>
+        <span className="badge-tag">v25.0</span>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 5, marginBottom: 10 }}>

@@ -181,6 +181,13 @@ const METRIC_LABELS: Record<string, { label: string; unit?: string }> = {
   finger_bending_sf: { label: "FS Flexión Dedo", unit: "×" },
   gripper_mass_g: { label: "Masa Garra", unit: "g" },
   iso_flange_pcd_mm: { label: "Brida ISO PCD", unit: "mm" },
+  metacentric_height_gm_mm: { label: "Estabilidad GM", unit: "mm" },
+  displacement_kg: { label: "Desplazamiento", unit: "kg" },
+  reserve_buoyancy_pct: { label: "Reserva Flotab.", unit: "%" },
+  hull_speed_kn: { label: "Vel. Casco", unit: "kn" },
+  solar_endurance_hr: { label: "Autonomía Solar", unit: "h" },
+  dual_thrust_kgf: { label: "Empuje Dual", unit: "kgf" },
+  usv_mass_g: { label: "Masa USV", unit: "g" },
 };
 
 export interface ProjectsSidebarProps {
@@ -445,7 +452,7 @@ export const ProjectsSidebar: React.FC<ProjectsSidebarProps> = ({
     <>
       <div className="section-card">
         <div className="section-title">
-          <span>Proyectos 3D &amp; Generativo (v24.0)</span>
+          <span>Proyectos 3D &amp; Generativo (v25.0)</span>
         </div>
 
         {/* Family selector + Generative SIMP 3D button */}

@@ -208,8 +208,8 @@ def package_project_exports(
     )
     metrics = {**metrics, "design_quality_score": compute_design_quality_score(dfm_audit)}
 
-    # 4. BOM CSV + v22.0 ENGINEERING_REPORT.md + v23.0 Universal Digital Twin (URDF + MuJoCo MJCF) + Master ZIP
-    from ..cad.digital_twin_export import export_urdf_and_mjcf
+    # 4. BOM CSV + v22.0 ENGINEERING_REPORT.md + v23.0/v25.0 Universal Digital Twin (URDF + MJCF + ROS 2 pkg) + Master ZIP
+    from ..cad.digital_twin_export import export_ros2_package_files, export_urdf_and_mjcf
 
     bom_csv_path = _write_project_bom_csv(bom, output_dir / "project_bom.csv")
     total_cost = round(sum(b.total_cost_usd for b in bom), 2)
@@ -242,11 +242,21 @@ def package_project_exports(
         output_dir=output_dir,
         stl_filename=stl_path.name,
     )
+    ros2_files = export_ros2_package_files(
+        family_id=family_id,
+        preset_id=preset_id,
+        urdf_path=urdf_path,
+        stl_filename=stl_path.name,
+        output_dir=output_dir,
+    )
     master_zip_path = output_dir / "project_manufacturing_pack.zip"
     with zipfile.ZipFile(master_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in (glb_path, step_path, stl_path, bom_csv_path, report_md_path, urdf_path, mjcf_path):
             if p.exists():
                 zf.write(p, arcname=p.name)
+        for rp in ros2_files:
+            if rp.exists():
+                zf.write(rp, arcname=str(rp.relative_to(output_dir)).replace("\\", "/"))
         if dxf_path is not None and dxf_path.exists():
             zf.write(dxf_path, arcname=dxf_path.name)
         for p in print_files.values():

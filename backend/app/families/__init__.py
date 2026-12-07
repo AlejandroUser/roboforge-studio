@@ -14,6 +14,7 @@ from .quadruped_qdd import QuadrupedQDDPlugin
 from .robotic_gripper import RoboticGripperPlugin
 from .rover_4wd import Rover4WDPlugin
 from .underwater_rov import UnderwaterROVPlugin
+from .usv_catamaran import USVCatamaranPlugin
 from .vtol_tiltrotor import VtolTiltRotorPlugin
 
 FAMILY_REGISTRY: dict[str, ProjectFamilyPlugin] = {
@@ -27,6 +28,7 @@ FAMILY_REGISTRY: dict[str, ProjectFamilyPlugin] = {
     "underwater_rov": UnderwaterROVPlugin(),
     "actuator_qdd": ActuatorQDDPlugin(),
     "robotic_gripper": RoboticGripperPlugin(),
+    "usv_catamaran": USVCatamaranPlugin(),
 }
 
 
