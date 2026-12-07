@@ -43,6 +43,7 @@ def _wait_for_server(url: str, timeout_s: float = 25.0) -> bool:
 
 
 def main() -> None:
+    check_health = "--check-health" in sys.argv
     web_mode = "--web" in sys.argv
     port = _find_free_port(8000 if web_mode else 8765)
     base_url = f"http://127.0.0.1:{port}"
@@ -63,6 +64,11 @@ def main() -> None:
     if not _wait_for_server(base_url, timeout_s=30.0):
         sys.exit(1)
 
+    if check_health:
+        server.should_exit = True
+        server_thread.join(timeout=3.0)
+        sys.exit(0)
+
     if web_mode:
         print(f"[RoboForge] Servidor listo en {base_url} (Ctrl+C para cerrar)")
         webbrowser.open(base_url)
@@ -80,7 +86,7 @@ def main() -> None:
     webview.settings["ALLOW_DOWNLOADS"] = True
 
     webview.create_window(
-        title="RoboForge Studio Pro v10.0 — Ingeniería Computacional CAD & Robótica",
+        title="RoboForge Studio Pro v24.0 — Ingeniería Computacional CAD, CalculiX FEA & 10 Familias",
         url=base_url,
         width=1480,
         height=920,
