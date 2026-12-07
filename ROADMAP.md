@@ -1,47 +1,29 @@
-# RoboForge Studio — Roadmap & Gestión de Proyecto
+# RoboForge Studio Pro — Roadmap (`v1.0 → v25.0`)
 
-> Estrategia de arquitectura: [`docs/ARCHITECTURE_V2.md`](docs/ARCHITECTURE_V2.md) | Ingeniería de brazos robóticos avanzados: [`docs/ROBOTIC_ARMS_REFERENCE.md`](docs/ROBOTIC_ARMS_REFERENCE.md).
+## Hitos Completados (`v1.0 – v24.0`)
 
-## Hito 1 — MVP Funcional (Completado ✅)
-- [x] Infraestructura de proyecto + Agent Factory (`AGENTS.md`, `.agents/skills/`).
-- [x] Base de datos de 7 materiales reales con anisotropía $XY/Z$.
-- [x] 4 arquitecturas de brazo (`Articulado 6-DOF`, `SCARA`, `Biela Delta`, `Pata Robótica`) e interfaces (`NEMA 17/23`, `608/6805`).
-- [x] Generador CAD `build123d` con 4 variantes orgánicas y exportación `.STEP`, `.STL`, `.GLB`.
-- [x] Estudio web 3D (Three.js) con comparador de métricas y corte de sección en tiempo real.
+- **`v1.0 – v12.0` — Núcleo CAD B-Rep, Brazo Modular, IK 3D, Mecatrónica & Render Studio R3F:**
+  - `build123d` (OpenCASCADE), `8+` topologías cinemáticas (articulado, SCARA, Delta, Gantry, Continuum PCC, Bimanual, Stewart), IK híbrido 60 FPS, esquemáticos WireViz, firmware `.INO` ESP32/Arduino, calibración por pie de rey y visor PBR Dark/KeyShot/Blueprint.
+- **`v13.0 – v16.6` — Diseño Generativo Multifísico y Certificación de Flota:**
+  - `SIMP 3D Hex8 + Langelaar 45°`, celosías `TPMS Gyroid/Schwarz-D`, evolución genética `NSGA-II + BEMT`, `Tsai-Wu 3D + Palmgren-Miner`, modelo `ECM Batería + Térmica + VRS`, buscador `Sobol 128`, gemelo digital `MuJoCo 4.0` y auditoría `OrcaSlicer 2.5`.
+- **`v17.0 – v18.1` — Laboratorio Adversarial, `Prompt-to-Robot` y Auditoría Forense Multi-Software:**
+  - Pestaña interactiva `⚔️ Lab Adversarial`, `🧠 Prompt-to-Robot` 100 % offline, y corrección de las 8 fallas forenses detectadas con `FreeCAD 1.1.4 + OpenSCAD + OrcaSlicer 2.5.2`.
+- **`v19.0` — Calidad CAD Industrial y Pipeline de Manufactura:**
+  - Ala VTOL `NACA 4412` lofted con winglets + ojiva, costillas `T-Beam` cónicas + alojamientos hexagonales cautivos M3, platos `.3MF` multi-instancia según BOM, `Design Quality Score (0–100)` y caché en disco (`< 0.2 s`).
+- **`v20.0 – v21.0` — Campañas Destructivas Externas y Remediación Profunda (`0` Fallos):**
+  - Integración de **`NeuralFoil 0.3.3`** en `propeller_bemt.py` (`CT MAE 5.83 %`, `CP MAE 9.11 %`), ala hueca `NACA 4412` (`-43.2 %` masa) + cola `NACA 0009`, FEA 3D y pandeo `*BUCKLE` real en **`CalculiX 2.22 (ccx.exe)`** (FPV `f1 = 297.85 Hz`, ROV `14.71 MPa` / `SF_z = 2.45` / `*BUCKLE = 1,168 m` + placa térmica 3D Al6061-T6) y **`4/4` Duelos Open-Source PASS** (`Solo12`, `Source One V5 + SUAS`, `BlueROV2 + RoboSub`, `NASA JPL OSR + URC`).
+- **`v22.0` — Mapa de Calor 3D CalculiX en R3F y Memoria Técnica Automática:**
+  - Proyección `.frd → .glb` con colores de vértice Von Mises en `ViewportR3F`, validación `*BUCKLE` del ala hueca VTOL, botón de `4/4` Duelos Open-Source en la UI y generación automática de `ENGINEERING_REPORT.md` en cada `.ZIP`.
+- **`v23.0` — Gemelo Digital Universal (`URDF/MJCF`), Slicing `OrcaSlicer CLI` y 10 Familias:**
+  - Exportador universal `robot_model.urdf` (ROS 2) + `robot_model.mjcf.xml` (validado con `MuJoCo 4.0`), estimación real de filamento/tiempo/costo con `OrcaSlicer` en UI y 2 nuevas familias certificadas (`actuator_qdd` + `robotic_gripper` = **10 familias** `6/6 DFM PASS`).
+- **`v24.0` — `Prompt-to-Robot` Multi-Turno, Bucle `SIMP → CalculiX`, `roboforge-cli` y `.exe` Portable:**
+  - Refinamiento conversacional multi-turno sobre las 10 familias, bucle cerrado `SIMP 3D → CalculiX 2.22` con auto-refuerzo, CLI oficial (`python -m backend.cli`) y paquete Windows portable `RoboForgeStudio_v24.0_Windows_Portable.zip`.
 
-## Hito 2 — Referencia `.STEP` + Topología Biónica SIMP + Mapa de Esfuerzos (Completado ✅)
-- [x] Analizador de `.STEP` de referencia (`POST /api/analyze-step`) con cálculo de ahorro `% vs Ref. .STEP`.
-- [x] 5ª Variante — Optimización Topológica SIMP (`organic_topopt`) en NumPy/SciPy + `build123d`.
-- [x] Mapa de Calor de Esfuerzos 3D con leyenda en MPa.
+---
 
-## Hito 3A — Validación FEA 3D Real + Pulido FEA (Completado ✅)
-- [x] Mallado tetraédrico 3D desde `.STEP` con `Gmsh` (`gmsh 4.15.2`) thread-safe.
-- [x] Solver FEM 3D Tet4 de Elasticidad Lineal vectorizado (`scipy.sparse.linalg.spsolve`), Von Mises P95/Pico y Factor de Seguridad FEA.
-- [x] Exportación de Malla FEA coloreada por vértice (`COLOR_0` `.glb`), selector `Carga Y / Carga Z` y deformación amplificada `0× / 10× / 25×`.
+## Próximo Horizonte (`v25.0+`)
 
-## Hito 3B — Familia 2: Monturas Mecatrónicas + UI Multi-Familia (Completado ✅)
-- [x] 4 presets reales de actuadores (`NEMA 17 + 2020`, `NEMA 23 Heavy`, `Servo MG996R`, `Escuadra 2020`) y 3 bases (`2020`, `2040`, `Placa Plana`).
-- [x] 3 variantes B-Rep en `build123d` + física de escuadra 90° + FEA 3D real (`POST /api/mounts/fea`).
-
-## Hito 3C — Familia 3: Transmisión (Engranajes Involuta y Poleas GT2) (Completado ✅)
-- [x] 4 presets reales (`Piñón NEMA 17`, `Engranaje Alto Torque`, `Polea GT2 20T`, `Polea GT2 40T`).
-- [x] Perfil matemático real de engranaje involuta con compensación de *backlash* FDM y poleas GT2 con pestañas + cubo M3 + D-shaft.
-- [x] 3 variantes B-Rep en `build123d` + ecuación de Lewis + FEA 3D real (`POST /api/gears/fea`).
-
-## Hito 4 — Perfiles de Impresora/Material + `.3MF` Inteligente + Ghost Overlay `.STEP` (Completado ✅)
-- [x] Estudio de ingeniería de brazos robóticos avanzados ([`docs/ROBOTIC_ARMS_REFERENCE.md`](docs/ROBOTIC_ARMS_REFERENCE.md)).
-- [x] 5 perfiles reales de impresoras 3D + CRUD persistente de impresoras y materiales personalizados (`user_profiles.json`) + alertas DFM de cama y cámara cerrada.
-- [x] Exportador `.3MF` Inteligente (OPC ZIP multi-objeto con malla modificadora de relleno 100% en zona crítica FEA).
-- [x] Ghost Overlay `.STEP` holográfico translúcido en el visor 3D.
-
-## Hito 5 — Brazo Completo Multi-Eslabón (4–6 DOF) + URDF/MuJoCo + BOM + Copiloto IA (Completado ✅)
-- [x] **4ª Pestaña `Brazo Completo`:** 4 presets inspirados en referentes reales (`PAROL6 6-DOF`, `AR4-MK5 Industrial`, `SO-ARM LeRobot`, `Cobot Hueco UR`).
-- [x] **Cinemática Directa Interactiva (FK)** y **Cargas / Torques en Cascada** (`J1 Hombro`, `J2 Codo`, `J3 Muñeca`) con recomendación de actuadores y deflexión acumulada en el TCP.
-- [x] **Ensamblaje 3D articulado en `build123d`** + exportación directa **`.STEP`**, **`.STL`**, **`.URDF` (ROS 2 / Gazebo)**, **`.XML` (MuJoCo)** y **`BOM .CSV`**.
-- [x] **Copiloto IA en Bucle Cerrado (`POST /api/copilot/optimize`):** interpreta requisitos en español/inglés y converge automáticamente a la geometría más ligera que cumple FS y deflexión objetivo.
-
-## Hito 6 — Esculpido Orgánico, Multifísica v15–v17 & 8 Familias Certificadas (Completado ✅)
-- [x] **Estudio de Esculpido Orgánico (`v14.0–v14.8`):** 6 dominios dedicados (`link`, `mount`, `transmission`, `full_arm`, `propeller`, `fpv_drone`), chasis `T-Beam`, patines flexibles `TPU-95A`, chasis híbrido tubo de carbono `Ø8 mm` + insertos `M3` y holgura radial FDM global `+0.22 mm` (`Pf_jam = 0.11%`).
-- [x] **Motor Multifísico & Red-Teaming (`v15.0–v15.5`):** Tsai-Wu 3D anisotrópico + Palmgren-Miner 100 vuelos, Batería ECM (*voltage sag*) + red térmica estator + VRS/Efecto Suelo, Buscador Sobol 128 esquinas, Circuito Extremo 5 pruebas y Gemelo Digital `MuJoCo 4.0` (`100/100`, `3/3 PASS`).
-- [x] **8 Familias Certificadas (`v16.0–v17.1`):** `vtol_tiltrotor` (`DFM 5/5`, `NSGA-II`, `94.9 km`), `hexacopter_x8` (`Coaxial X8 6.2" 4p`, `98.4/100` estándar, `5/5` Extremo, `+9.4 mm` holgura), `quadruped_qdd` (torso hueco `-80%`, patas I-Beam XY `0%` voladizos, QDD `9:1`, `DFM 5/5`) y `underwater_rov` (casco anillado abierto `1,737 m` colapso, tapa `12 mm`, `6` propulsores `4H+2V`, flotabilidad `+130 g`, `DFM 5/5`).
-- [x] **Panel Interactivo `⚔️ Lab Adversarial` (`v17.0`):** pestaña dedicada en React + R3F conectada a `POST /api/projects/adversarial-lab/run` con verificación en navegador (`0` errores).
+- [ ] **Familia #11 (`usv_catamaran`):** Catamarán autónomo con cascos gemelos lofted, estabilidad transversal (`GM`) y cubierta solar estanca.
+- [ ] **Aeroelasticidad Acoplada (`AeroSandbox VLM 3D → CalculiX *DLOAD`):** transferencia automática de presión aerodinámica 3D al modelo FEA del ala VTOL.
+- [ ] **Paquete `ROS 2` Completo en `.ZIP`:** generación de `package.xml`, `CMakeLists.txt` y `launch/display.launch.py` listos para `colcon build`.
+- [ ] **Jobs Asíncronos SSE en UI:** barra de progreso por etapa para corridas largas de `CalculiX` / `SIMP 3D` / `MuJoCo`.
