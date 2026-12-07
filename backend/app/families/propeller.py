@@ -16,16 +16,17 @@ PROPELLER_PRESETS: dict[str, dict[str, Any]] = {
     "fpv_5043_tri": {
         "id": "fpv_5043_tri",
         "name": 'FPV Freestyle 5043 × 3 Palas (NACA 4412)',
-        "subtitle": '5.0" · Paso 4.3" · 18,000 RPM · Par CW + CCW',
+        "subtitle": '5.0" · Paso 4.3" · 14,200 RPM · Raíz reforzada PETG-CF · Par CW + CCW',
         "defaults": {
             "diameter_inch": 5.0,
             "pitch_inch": 4.3,
             "blade_count": 3,
-            "rpm": 18000.0,
+            "rpm": 14200.0,
             "airfoil_id": "naca4412",
             "prop_style": "conventional",
             "shaft_diam_mm": 5.0,
-            "chord_scale": 1.0,
+            "hub_diam_mm": 18.0,
+            "chord_scale": 1.40,
             "sweep_deg": 4.0,
             "rake_deg": 0.0,
         },
@@ -67,16 +68,17 @@ PROPELLER_PRESETS: dict[str, dict[str, Any]] = {
     "cinewhoop_3028_quad": {
         "id": "cinewhoop_3028_quad",
         "name": 'Cinewhoop 3028 × 4 Palas (Clark-Y)',
-        "subtitle": '3.0" · Paso 2.8" · Empuje compacto · 24,000 RPM',
+        "subtitle": '3.0" · Paso 2.8" · Empuje compacto · 21,500 RPM · Raíz reforzada PETG-CF',
         "defaults": {
             "diameter_inch": 3.0,
             "pitch_inch": 2.8,
             "blade_count": 4,
-            "rpm": 24000.0,
+            "rpm": 21500.0,
             "airfoil_id": "clark_y",
             "prop_style": "conventional",
             "shaft_diam_mm": 5.0,
-            "chord_scale": 1.05,
+            "hub_diam_mm": 16.0,
+            "chord_scale": 1.35,
             "sweep_deg": 0.0,
             "rake_deg": 0.0,
         },
@@ -111,7 +113,9 @@ class PropellerPlugin(ProjectFamilyPlugin):
         airfoil_id = str(cfg.get("airfoil_id", "naca4412"))
         prop_style = str(cfg.get("prop_style", "conventional"))
         shaft_d = max(1.5, min(8.0, float(cfg.get("shaft_diam_mm", 5.0))))
-        chord_scale = max(0.7, min(1.4, float(cfg.get("chord_scale", 1.0))))
+        hub_diam_mm = max(10.0, min(26.0, float(cfg.get("hub_diam_mm", 13.0))))
+        hub_radius_mm = hub_diam_mm * 0.5
+        chord_scale = max(0.7, min(1.5, float(cfg.get("chord_scale", 1.0))))
         sweep_deg = max(-15.0, min(22.0, float(cfg.get("sweep_deg", 0.0))))
         rake_deg = max(-10.0, min(12.0, float(cfg.get("rake_deg", 0.0))))
         custom_stations = cfg.get("custom_stations") if isinstance(cfg.get("custom_stations"), list) else None
@@ -120,7 +124,7 @@ class PropellerPlugin(ProjectFamilyPlugin):
         density = float(material.get("density_g_cm3", 1.25))
         yield_z = float(material.get("yield_z_mpa", material.get("yield_mpa", 38.0)))
 
-        # 1. Solve real BEMT aerodynamics & root structural stress
+        # 1. Solve real BEMT aerodynamics & root structural stress (with exact hub radius & chord scale)
         bemt = solve_propeller_bemt(
             diameter_inch=diam_in,
             pitch_inch=pitch_in,
@@ -128,6 +132,8 @@ class PropellerPlugin(ProjectFamilyPlugin):
             rpm=rpm,
             airfoil_id=airfoil_id,
             prop_style=prop_style,
+            hub_radius_mm=hub_radius_mm,
+            chord_scale=chord_scale,
             material_density_g_cm3=density,
             material_yield_z_mpa=yield_z,
         )
@@ -141,6 +147,7 @@ class PropellerPlugin(ProjectFamilyPlugin):
             prop_style=prop_style,
             direction="ccw",
             shaft_diam_mm=shaft_d,
+            hub_diam_mm=hub_diam_mm,
             chord_scale=chord_scale,
             sweep_deg=sweep_deg,
             rake_deg=rake_deg,
@@ -154,6 +161,7 @@ class PropellerPlugin(ProjectFamilyPlugin):
             prop_style=prop_style,
             direction="cw",
             shaft_diam_mm=shaft_d,
+            hub_diam_mm=hub_diam_mm,
             chord_scale=chord_scale,
             sweep_deg=sweep_deg,
             rake_deg=rake_deg,

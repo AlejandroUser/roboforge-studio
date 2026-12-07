@@ -76,13 +76,23 @@ def _aabb_overlap_ratio(bounds_a: np.ndarray, bounds_b: np.ndarray) -> float:
     return inter_vol / denom if denom > 1e-6 else 0.0
 
 
+STRUCTURAL_SF_KEYS: tuple[str, ...] = (
+    "root_safety_factor",
+    "prop_root_sf",
+    "lewis_tooth_sf",
+    "safety_factor",
+    "sf_z",
+)
+
+
 def audit_assembly_dfm(
     printable_parts: dict[str, Part | Compound],
     placed_meshes: dict[str, trimesh.Trimesh],
     printer_profile: dict[str, Any],
     bom_part_names: list[str],
+    metrics: dict[str, Any] | None = None,
 ) -> DFMAuditReport:
-    """Run all 5 Goldfish Pre-Print DFM checks on an assembly and return a structured DFMAuditReport."""
+    """Run all Goldfish Pre-Print DFM checks on an assembly and return a structured DFMAuditReport."""
     checks: list[DFMCheckItem] = []
 
     bed_x = float(printer_profile.get("bed_x_mm", 256.0))
@@ -113,8 +123,17 @@ def audit_assembly_dfm(
             inverted_normals.append(f"{name} (vol={mesh.volume:.1f})")
 
         bodies = mesh.split(only_watertight=False)
-        if len(bodies) != 1:
-            multi_body.append(f"{name} ({len(bodies)} cuerpos)")
+        positive_bodies = [b for b in bodies if float(b.volume) > 1e-3]
+        try:
+            n_brep_solids = len(solid.solids())
+        except Exception:
+            n_brep_solids = len(bodies)
+        # A single hollow B-Rep solid exports 1 positive outer shell + >=1 negative inner cavity shells
+        effective_body_count = (
+            1 if (len(positive_bodies) == 1 and n_brep_solids == 1) else len(bodies)
+        )
+        if effective_body_count != 1:
+            multi_body.append(f"{name} ({effective_body_count} cuerpos)")
 
         # F-08 (v18.1): Check >45-deg overhangs on non-propeller structural parts
         if "prop" not in name.lower() and "thruster" not in name.lower() and len(mesh.faces) > 0:
@@ -346,6 +365,46 @@ def audit_assembly_dfm(
                 detail="Todas las piezas estructurales presentan <12% de voladizos >45° (listas sin soportes).",
             )
         )
+
+    # 7. Structural safety factor gate (prevents broken SF < 1.0 designs from scoring 100/100 DFM)
+    if metrics is not None:
+        failed_sfs: list[str] = []
+        passed_sfs: list[str] = []
+        for sf_key in STRUCTURAL_SF_KEYS:
+            val = metrics.get(sf_key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                fval = float(val)
+                if fval < 1.0:
+                    failed_sfs.append(f"{sf_key}={fval:.2f}")
+                else:
+                    passed_sfs.append(f"{sf_key}={fval:.2f}")
+        if failed_sfs:
+            checks.append(
+                DFMCheckItem(
+                    id="structural_sf_ok",
+                    label="Factor de Seguridad Estructural (FS ≥ 1.0)",
+                    status="fail",
+                    detail=f"Falla estructural detectada (FS < 1.0): {', '.join(failed_sfs)}.",
+                )
+            )
+        elif passed_sfs:
+            checks.append(
+                DFMCheckItem(
+                    id="structural_sf_ok",
+                    label="Factor de Seguridad Estructural (FS ≥ 1.0)",
+                    status="pass",
+                    detail=f"Integridad estructural verificada (FS ≥ 1.0): {', '.join(passed_sfs)}.",
+                )
+            )
+        else:
+            checks.append(
+                DFMCheckItem(
+                    id="structural_sf_ok",
+                    label="Factor de Seguridad Estructural (FS ≥ 1.0)",
+                    status="pass",
+                    detail="Sin factores de seguridad por debajo de 1.0 reportados.",
+                )
+            )
 
     statuses = [c.status for c in checks]
     overall: DFMStatusType = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")

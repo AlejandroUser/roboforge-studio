@@ -315,7 +315,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v26.0</span>
+        <span className="badge-tag">v26.1</span>
       </div>
 
       <div className="field-row">
@@ -497,7 +497,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v26.0</strong>
+          <strong>🏭 Simulador Multi-Brazo v26.1</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
@@ -670,7 +670,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.0:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.1:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>

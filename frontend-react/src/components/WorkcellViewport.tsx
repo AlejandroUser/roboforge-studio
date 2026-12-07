@@ -110,7 +110,7 @@ const ArticulatedArmRig: React.FC<{
   const jawLRef = useRef<THREE.Group>(null);
   const jawRRef = useRef<THREE.Group>(null);
 
-  const scale = Math.max(0.75, Math.min(1.85, (meta.L1 + meta.L2) / 0.72));
+  const scale = Math.max(0.75, Math.min(2.40, (meta.L1 + meta.L2) / 0.72));
   const jawStroke = 0.012 * scale;
 
   const cadNodes = useMemo(() => {

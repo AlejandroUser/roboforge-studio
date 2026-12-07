@@ -1,10 +1,10 @@
-"""RoboForge Studio Pro v25.0 — FastAPI Router for Solo & Multi-Arm Workcell Simulation & Optimization."""
+"""RoboForge Studio Pro v26.1 — FastAPI Router for Solo & Multi-Arm Workcell Simulation & Optimization."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query
@@ -21,28 +21,46 @@ from ..physics.arm_workcell_sim import run_workcell_mujoco_sim
 router = APIRouter(prefix="/api/workcell", tags=["workcell"])
 
 
+WorkcellMode = Literal[
+    "solo",
+    "chain_sequential",
+    "chain_parallel",
+    "chain_synchronized",
+    "chain_sync",
+    "chain_opposing",
+    "cooperative",
+]
+WorkcellLinkStyle = Literal[
+    "auto",
+    "hollow_cobot",
+    "organic_ibeam",
+    "rounded_truss",
+    "tapered_solid",
+]
+
+
 class WorkcellSimulateRequest(BaseModel):
     domain_id: str = Field(default="pick_and_place")
     n_arms: int = Field(default=3, ge=1, le=4)
-    mode: str = Field(default="chain_sequential")
+    mode: WorkcellMode = Field(default="chain_sequential")
     payload_kg: float | None = Field(default=None, ge=0.05, le=300.0)
     base_spacing_m: float | None = Field(default=None, ge=0.25, le=5.0)
     cycle_time_s: float | None = Field(default=None, ge=0.8, le=30.0)
     phase_offsets: list[float] | None = Field(default=None)
     base_y_offsets: list[float] | None = Field(default=None)
     speed_scale: float = Field(default=1.0, ge=0.25, le=2.5)
-    link_style: str = Field(default="auto")
+    link_style: WorkcellLinkStyle = Field(default="auto")
 
 
 class WorkcellOptimizeRequest(BaseModel):
     domain_id: str = Field(default="pick_and_place")
     n_arms: int = Field(default=3, ge=1, le=4)
-    mode: str = Field(default="chain_sequential")
+    mode: WorkcellMode = Field(default="chain_sequential")
     payload_kg: float | None = Field(default=None, ge=0.05, le=300.0)
     base_spacing_m: float | None = Field(default=None, ge=0.25, le=5.0)
     cycle_time_s: float | None = Field(default=None, ge=0.8, le=30.0)
     phase_offsets: list[float] | None = Field(default=None)
-    link_style: str = Field(default="auto")
+    link_style: WorkcellLinkStyle = Field(default="auto")
 
 
 def _workcell_hash(prefix: str, payload: dict[str, Any]) -> str:
@@ -61,7 +79,7 @@ def _prewarm_and_build_arm_mesh_url(
     L1 = float(m0.get("L1", 0.34))
     L2 = float(m0.get("L2", 0.30))
     L3 = float(m0.get("L3", 0.12))
-    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
     pedestal_h = float(m0.get("pedestal_h", 0.22 * scale))
     base_h = float(m0.get("base_h", 0.08))
     l3a = float(m0.get("l3a", L3 * 0.45))
@@ -104,7 +122,7 @@ def _prewarm_and_build_arm_mesh_url(
 
 @router.get("/domains")
 def list_workcell_domains() -> dict[str, Any]:
-    """Return metadata and physics presets for all 6 robotic workcell application domains."""
+    """Return metadata and physics presets for all 10 robotic workcell application domains."""
     return {"domains": list(WORKCELL_DOMAINS.values())}
 
 
@@ -135,6 +153,8 @@ def get_workcell_arm_mesh(
             ee_offset=ee_offset,
             link_style=link_style,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Error generando malla CAD del brazo: {exc}") from exc
     return FileResponse(
@@ -237,7 +257,7 @@ def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
             L1 = float(m0.get("L1", 0.34))
             L2 = float(m0.get("L2", 0.30))
             L3 = float(m0.get("L3", 0.12))
-            scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+            scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
             arm_glb_path = build_workcell_arm_glb(
                 domain_id=domain_key,
                 L1=L1,

@@ -44,9 +44,9 @@ USV_PRESETS: dict[str, dict[str, Any]] = {
     "usv_survey_1m": {
         "id": "usv_survey_1m",
         "name": 'USV Catamarán Batimetría 0.9 m (Solar · Dual 3.5")',
-        "subtitle": "Cascos huecos 2×230 mm (pared 2.8 mm, 0% voladizos) · Puente atornillado 8×M4 + Solar 25 W",
+        "subtitle": "Cascos modulares huecos 4×225 mm = 900 mm (pared 2.0 mm, 0% voladizos) · Puente 8×M4 + Solar 25 W",
         "defaults": {
-            "hull_len_mm": 460.0,
+            "hull_len_mm": 900.0,
             "beam_mm": 360.0,
             "hull_w_mm": 86.0,
             "hull_h_mm": 94.0,
@@ -57,9 +57,9 @@ USV_PRESETS: dict[str, dict[str, Any]] = {
     "usv_ocean_longrange": {
         "id": "usv_ocean_longrange",
         "name": "USV Catamarán Largo Alcance 1.1 m (Solar 40 W · Li-Ion)",
-        "subtitle": "Cascos huecos 2×236 mm · Manga 400 mm alta estabilidad GM · Solar 40 W + Li-Ion autonomía extendida",
+        "subtitle": "Cascos modulares huecos 5×220 mm = 1,100 mm · Manga 400 mm alta estabilidad GM · Solar 40 W + Li-Ion",
         "defaults": {
-            "hull_len_mm": 472.0,
+            "hull_len_mm": 1100.0,
             "beam_mm": 400.0,
             "hull_w_mm": 98.0,
             "hull_h_mm": 106.0,
@@ -142,7 +142,7 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
         preset = USV_PRESETS.get(req.preset_id, USV_PRESETS["usv_survey_1m"])
         cfg = {**preset["defaults"], **(req.params or {})}
 
-        hull_len_mm = max(320.0, min(476.0, float(cfg.get("hull_len_mm", 460.0))))
+        hull_len_mm = max(320.0, min(1200.0, float(cfg.get("hull_len_mm", 900.0))))
         beam_mm = max(280.0, min(520.0, float(cfg.get("beam_mm", 360.0))))
         hull_w_mm = max(56.0, min(115.0, float(cfg.get("hull_w_mm", 86.0))))
         hull_h_mm = max(60.0, min(120.0, float(cfg.get("hull_h_mm", 94.0))))
@@ -150,90 +150,133 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
         solar_w = max(5.0, min(80.0, float(cfg.get("solar_w", 25.0))))
 
         density = float(material.get("density_g_cm3", 1.18))
-        half_len = min(236.0, hull_len_mm * 0.5)
+        # Modular printable hull segmentation: each section <= 230 mm so full 900-1100 mm hulls fit 256 mm bed!
+        n_sections = max(2, math.ceil(hull_len_mm / 230.0))
+        sec_len = hull_len_mm / n_sections
+        n_mid = max(0, n_sections - 2)
+        asm_gap = 0.20  # 0.20 mm assembly clearance gap -> 0 non-manifold edges & 100% watertight assembly STL!
         prop_in = 3.5
 
         # Shared hull & bridge deck bolt coordinates (8x coaxial M4 fasteners across BOTH hull centerlines!)
         y_hull = max(hull_w_mm * 0.65, (beam_mm - hull_w_mm) * 0.5)
         z_hull_mid = hull_h_mm * 0.5
-        deck_l = min(210.0, half_len * 0.92)
+        deck_l = min(210.0, sec_len * 0.92)
         bolt_xs = (-deck_l * 0.36, -deck_l * 0.12, +deck_l * 0.12, +deck_l * 0.36)
         hull_wall_t = 2.0
         top_wall_t = 3.2
+        dowel_y = hull_w_mm * 0.24
 
-        # 1. Printable Hollow Bow Half (nose-up along +Z -> monotonically tapering, 0% overhangs, single watertight shell!)
+        # 1. Printable Hollow Bow Section (nose-up along +Z -> monotonically tapering, 0% overhangs, watertight!)
         bow_stations = [
             (0.0, 1.00, 1.00),
-            (half_len * 0.35, 0.94, 0.98),
-            (half_len * 0.65, 0.76, 0.92),
-            (half_len * 0.88, 0.44, 0.80),
-            (half_len, 0.14, 0.60),
+            (sec_len * 0.35, 0.94, 0.98),
+            (sec_len * 0.65, 0.76, 0.92),
+            (sec_len * 0.88, 0.44, 0.80),
+            (sec_len, 0.14, 0.60),
         ]
         hull_bow_outer = loft(
             [_hull_cross_section_face(z, hull_w_mm * wf, hull_h_mm * hf) for z, wf, hf in bow_stations],
             ruled=True,
         )
-        # Inner cavity opens flush at midship z=0 (single continuous surface -> 1 body in STL!) and tapers to 0.89*half_len
         bow_cav_stations = [
             (-0.02, 1.00, 1.00),
-            (half_len * 0.35, 0.94, 0.98),
-            (half_len * 0.65, 0.76, 0.92),
-            (half_len * 0.89, 0.42, 0.79),
+            (sec_len * 0.35, 0.94, 0.98),
+            (sec_len * 0.65, 0.76, 0.92),
+            (sec_len * 0.89, 0.42, 0.79),
         ]
         hull_bow_cav = loft(
             [_hull_cavity_section_face(z, hull_w_mm * wf, hull_h_mm * hf, hull_wall_t, top_wall_t) for z, wf, hf in bow_cav_stations],
             ruled=True,
         )
         hull_bow_print = hull_bow_outer - hull_bow_cav
-        # Drill 2x M4 vertical bridge-deck mounting holes through top deck wall (x_p = -hull_h/2) at bow bolt stations
-        for sx in (bolt_xs[2], bolt_xs[3]):
-            bolt_cut = (
-                Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, 0.0, sx))
-                * Rotation(0.0, 90.0, 0.0)
-                * Cylinder(radius=2.22, height=top_wall_t + 6.0)
-            )
-            hull_bow_print = hull_bow_print - bolt_cut
-        # Drill 2x Ø4.2 mm midship alignment dowel pin holes on top deck flange at z = 0..8 mm
-        dowel_y = hull_w_mm * 0.24
+        if n_sections == 2:
+            # 2-piece short hull: bow carries forward 2x M4 bridge deck bolt holes
+            for sx in (bolt_xs[2], bolt_xs[3]):
+                bolt_cut = (
+                    Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, 0.0, sx))
+                    * Rotation(0.0, 90.0, 0.0)
+                    * Cylinder(radius=2.22, height=top_wall_t + 6.0)
+                )
+                hull_bow_print = hull_bow_print - bolt_cut
+        # Drill 2x Ø4.2 mm splice alignment dowel pin holes on top deck flange at z = 0..8 mm
         for dy in (-dowel_y, +dowel_y):
             dowel_cut = Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, dy, 4.0)) * Cylinder(radius=2.1, height=8.0)
             hull_bow_print = hull_bow_print - dowel_cut
 
-        # 2. Printable Hollow Stern Half (transom-down on z=0 -> gentle <3 deg flare, 0% overhangs, single watertight shell!)
+        # 1b. Printable Hollow Modular Midship Section (for hulls > 460 mm, parallel midbody with watertight bulkhead!)
+        hull_mid_outer = None
+        hull_mid_print = None
+        if n_mid > 0:
+            hull_mid_outer = loft(
+                [
+                    _hull_cross_section_face(0.0, hull_w_mm, hull_h_mm),
+                    _hull_cross_section_face(sec_len, hull_w_mm, hull_h_mm),
+                ],
+                ruled=True,
+            )
+            # 2.4 mm solid flood-compartment bulkhead at z=0 (flat on print bed, 0% overhangs!) + open top at z=sec_len
+            hull_mid_cav = loft(
+                [
+                    _hull_cavity_section_face(2.4, hull_w_mm, hull_h_mm, hull_wall_t, top_wall_t),
+                    _hull_cavity_section_face(sec_len + 0.02, hull_w_mm, hull_h_mm, hull_wall_t, top_wall_t),
+                ],
+                ruled=True,
+            )
+            hull_mid_print = hull_mid_outer - hull_mid_cav
+            # Coaxial M4 bridge deck bolt holes:
+            # - Even n_sections (e.g. 4 x 225 mm = 900 mm): mid_fwd sits at [0, +sec_len] & mid_aft rotated 180° at [-sec_len, 0]
+            # - Odd n_sections (e.g. 5 x 220 mm = 1100 mm): center mid sits at [-sec_len/2, +sec_len/2]
+            if n_sections % 2 == 0:
+                mid_bolt_zs = [bolt_xs[2], bolt_xs[3]]
+            else:
+                mid_bolt_zs = [sec_len * 0.5 + sx for sx in bolt_xs]
+            for zb in mid_bolt_zs:
+                bolt_cut = (
+                    Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, 0.0, zb))
+                    * Rotation(0.0, 90.0, 0.0)
+                    * Cylinder(radius=2.22, height=top_wall_t + 6.0)
+                )
+                hull_mid_print = hull_mid_print - bolt_cut
+            # Matching 2x Ø4.2 mm alignment dowel pin holes at both splice ends
+            for dy in (-dowel_y, +dowel_y):
+                dowel_lo = Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, dy, 4.0)) * Cylinder(radius=2.1, height=8.0)
+                dowel_hi = Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, dy, sec_len - 4.0)) * Cylinder(radius=2.1, height=8.0)
+                hull_mid_print = hull_mid_print - dowel_lo - dowel_hi
+
+        # 2. Printable Hollow Stern Section (transom-down on z=0 -> gentle <3 deg flare, 0% overhangs, watertight!)
         stern_stations = [
             (0.0, 0.82, 0.86),
-            (half_len * 0.35, 0.92, 0.94),
-            (half_len * 0.70, 0.98, 0.98),
-            (half_len, 1.00, 1.00),
+            (sec_len * 0.35, 0.92, 0.94),
+            (sec_len * 0.70, 0.98, 0.98),
+            (sec_len, 1.00, 1.00),
         ]
         hull_stern_outer = loft(
             [_hull_cross_section_face(z, hull_w_mm * wf, hull_h_mm * hf) for z, wf, hf in stern_stations],
             ruled=True,
         )
-        # Inner cavity starts at z=3.5 mm (solid 3.5 mm transom floor) and opens flush at midship z=half_len
         stern_cav_stations = [
             (3.5, 0.83, 0.87),
-            (half_len * 0.35, 0.92, 0.94),
-            (half_len * 0.70, 0.98, 0.98),
-            (half_len + 0.02, 1.00, 1.00),
+            (sec_len * 0.35, 0.92, 0.94),
+            (sec_len * 0.70, 0.98, 0.98),
+            (sec_len + 0.02, 1.00, 1.00),
         ]
         hull_stern_cav = loft(
             [_hull_cavity_section_face(z, hull_w_mm * wf, hull_h_mm * hf, hull_wall_t, top_wall_t) for z, wf, hf in stern_cav_stations],
             ruled=True,
         )
         hull_stern_print = hull_stern_outer - hull_stern_cav
-        # Drill 2x M4 vertical bridge-deck mounting holes through top deck wall at stern bolt stations
-        for sx in (bolt_xs[0], bolt_xs[1]):
-            z_local = half_len + sx  # sx < 0 -> maps to world X = sx after translation by -half_len
-            bolt_cut = (
-                Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, 0.0, z_local))
-                * Rotation(0.0, 90.0, 0.0)
-                * Cylinder(radius=2.22, height=top_wall_t + 6.0)
-            )
-            hull_stern_print = hull_stern_print - bolt_cut
-        # Drill matching 2x Ø4.2 mm midship alignment dowel pin holes at z = half_len - 8..half_len
+        if n_sections == 2:
+            for sx in (bolt_xs[0], bolt_xs[1]):
+                z_local = sec_len + sx
+                bolt_cut = (
+                    Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, 0.0, z_local))
+                    * Rotation(0.0, 90.0, 0.0)
+                    * Cylinder(radius=2.22, height=top_wall_t + 6.0)
+                )
+                hull_stern_print = hull_stern_print - bolt_cut
+        # Drill matching 2x Ø4.2 mm splice alignment dowel pin holes at z = sec_len - 8..sec_len
         for dy in (-dowel_y, +dowel_y):
-            dowel_cut = Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, dy, half_len - 4.0)) * Cylinder(radius=2.1, height=8.0)
+            dowel_cut = Location((-hull_h_mm * 0.5 + top_wall_t * 0.5, dy, sec_len - 4.0)) * Cylinder(radius=2.1, height=8.0)
             hull_stern_print = hull_stern_print - dowel_cut
 
         # 3. Two-Piece Symmetric Bolted Cross-Bridge Deck (each half <= 238 mm -> fits 256 mm bed, spans BOTH hulls ±y_hull!)
@@ -278,18 +321,37 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
         prop_bb = thruster_prop.bounding_box()
         prop_r_actual = 0.5 * max(float(prop_bb.size.X), float(prop_bb.size.Y))
 
-        # Assembly placement:
-        # - Flush 0.0 mm bow/stern joinery at X = 0.0 (with coaxial midship alignment dowel holes)
-        # - Bridge deck seated flush on hull top deck at Z = hull_h_mm (0.0 mm gap, 8/8 coaxial M4 holes!)
-        # - Protected thrusters raised >= 7 mm above keel (Z_min >= 5 mm) with transom motor pod mounts!
-        left_bow_asm = Location((0.0, +y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_bow_print
-        right_bow_asm = Location((0.0, -y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_bow_print
-        left_stern_asm = Location((-half_len, +y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_stern_print
-        right_stern_asm = Location((-half_len, -y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_stern_print
+        # Assembly placement with 0.20 mm clearance gap between mating faces -> 0 non-manifold edges, 100% watertight STL!
+        # Full modular hull spans X in [-total_asm_len/2 .. +total_asm_len/2] matching hull_len_mm (e.g. 900 mm)!
+        total_asm_len = n_sections * sec_len + (n_sections - 1) * asm_gap
+        x_start = -total_asm_len * 0.5  # transom face X
+        x_stern = x_start
+        x_bow = x_start + (n_sections - 1) * (sec_len + asm_gap)
 
-        deck_z = hull_h_mm  # flush seated on hull top deck (0.0 mm gap, 0.0 mm^3 penetration)
-        deck_port_asm = Location((0.0, 0.0, deck_z)) * bridge_deck_half
-        deck_stbd_asm = Location((0.0, 0.0, deck_z)) * Rotation(0.0, 0.0, 180.0) * bridge_deck_half
+        left_stern_asm = Location((x_stern, +y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_stern_print
+        right_stern_asm = Location((x_stern, -y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_stern_print
+        left_bow_asm = Location((x_bow, +y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_bow_print
+        right_bow_asm = Location((x_bow, -y_hull, z_hull_mid)) * Rotation(0.0, 90.0, 0.0) * hull_bow_print
+
+        left_mids_asm = []
+        right_mids_asm = []
+        if hull_mid_print is not None:
+            for k in range(n_mid):
+                sec_idx = k + 1  # 1 .. n_sections - 2
+                x_sec = x_start + sec_idx * (sec_len + asm_gap)
+                # For even n_sections, rotate aft midship section 180° around Z so bolt_xs align coaxially with bridge deck!
+                if n_sections % 2 == 0 and sec_idx < (n_sections // 2):
+                    rot_mid = Rotation(0.0, 0.0, 180.0) * Rotation(0.0, 90.0, 0.0)
+                    x_place = x_sec + sec_len
+                else:
+                    rot_mid = Rotation(0.0, 90.0, 0.0)
+                    x_place = x_sec
+                left_mids_asm.append(Location((x_place, +y_hull, z_hull_mid)) * rot_mid * hull_mid_print)
+                right_mids_asm.append(Location((x_place, -y_hull, z_hull_mid)) * rot_mid * hull_mid_print)
+
+        deck_z = hull_h_mm + asm_gap  # 0.20 mm assembly clearance above hull top deck -> 0 non-manifold edges!
+        deck_port_asm = Location((0.0, +0.10, deck_z)) * bridge_deck_half
+        deck_stbd_asm = Location((0.0, -0.10, deck_z)) * Rotation(0.0, 0.0, 180.0) * bridge_deck_half
         bridge_deck_asm = Compound(children=[deck_port_asm, deck_stbd_asm])
 
         solar_l = deck_l * 0.88
@@ -299,11 +361,11 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             solar_l, solar_w_dim, solar_t
         )
 
-        # Raise thrusters so lowest blade Z >= 7.0 mm above keel (Z=0), mounted via transom pod brackets
-        prop_x = -(half_len + 24.0)
-        prop_z = max(hull_h_mm * 0.56, prop_r_actual + 7.5)
+        # Raise thrusters so lowest blade Z >= 7.0 mm above keel (Z=0), mounted via transom pod brackets (0.20 mm gap)
         pod_len = 20.0
-        pod_x = -half_len - pod_len * 0.5
+        pod_x = x_stern - asm_gap - pod_len * 0.5
+        prop_x = x_stern - asm_gap - pod_len - asm_gap - 5.0
+        prop_z = max(hull_h_mm * 0.56, prop_r_actual + 7.5)
         pod_strut_l = Location((pod_x, +y_hull, prop_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=11.0, height=pod_len)
         pod_strut_r = Location((pod_x, -y_hull, prop_z)) * Rotation(0.0, 90.0, 0.0) * Cylinder(radius=11.0, height=pod_len)
         thruster_left_asm = Compound(
@@ -321,11 +383,13 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
 
         # 5. Real Catamaran Naval Architecture & Propulsion Physics (Seawater rho = 1025 kg/m^3)
         rho_sw = 1025.0
-        # True enclosed displaced volume from OUTER hull surfaces before hollowing
-        single_hull_enclosed_cm3 = (float(hull_bow_outer.volume) + float(hull_stern_outer.volume)) / 1000.0
+        # True enclosed displaced volume from OUTER hull surfaces before hollowing (all modular sections!)
+        mid_outer_vol = float(hull_mid_outer.volume) * n_mid if hull_mid_outer is not None else 0.0
+        mid_print_vol = float(hull_mid_print.volume) * n_mid if hull_mid_print is not None else 0.0
+        single_hull_enclosed_cm3 = (float(hull_bow_outer.volume) + mid_outer_vol + float(hull_stern_outer.volume)) / 1000.0
         total_enclosed_vol_cm3 = 2.0 * single_hull_enclosed_cm3
         # True 100%-solid printed mass from ACTUAL hollow CAD volumes (no fudge factors!)
-        printed_hulls_g = 2.0 * ((float(hull_bow_print.volume) + float(hull_stern_print.volume)) / 1000.0) * density
+        printed_hulls_g = 2.0 * ((float(hull_bow_print.volume) + mid_print_vol + float(hull_stern_print.volume)) / 1000.0) * density
         printed_deck_g = 2.0 * (float(bridge_deck_half.volume) / 1000.0) * density
         printed_props_g = 2.0 * (float(thruster_prop.volume) / 1000.0) * density
         solar_and_avionics_g = 160.0 + solar_w * 7.0 + 220.0  # thin-film solar + 2x thrusters/ESCs + FC/GPS
@@ -404,17 +468,33 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
                 category_label="Proa Hidrodinámica Hueca (Imprimir ×2)",
                 part_code="USV-BOW-01",
                 part_name="hull_bow_section",
-                spec=f"Semicasco proa hueco {half_len:.0f}×{hull_w_mm:.0f}×{hull_h_mm:.0f} mm (pared {hull_wall_t:.1f} mm, 2×M4 + 2×pines)",
+                spec=f"Semicasco proa hueco {sec_len:.0f}×{hull_w_mm:.0f}×{hull_h_mm:.0f} mm (pared {hull_wall_t:.1f} mm, pines alineación)",
                 qty=2,
                 unit_cost_usd=14.0,
                 total_cost_usd=28.0,
+            ),
+            *(
+                [
+                    MasterBomItem(
+                        category="printed_cnc",
+                        category_label=f"Módulo Central Estanco (Imprimir ×{2 * n_mid})",
+                        part_code="USV-MID-01B",
+                        part_name="hull_mid_section",
+                        spec=f"Sección central hueca {sec_len:.0f}×{hull_w_mm:.0f}×{hull_h_mm:.0f} mm (mamparo 2.4 mm, M4 + pines)",
+                        qty=2 * n_mid,
+                        unit_cost_usd=13.0,
+                        total_cost_usd=round(26.0 * n_mid, 2),
+                    )
+                ]
+                if n_mid > 0
+                else []
             ),
             MasterBomItem(
                 category="printed_cnc",
                 category_label="Popa Espejo Plano Hueca (Imprimir ×2)",
                 part_code="USV-STN-02",
                 part_name="hull_stern_section",
-                spec=f"Semicasco popa hueco {half_len:.0f}×{hull_w_mm:.0f}×{hull_h_mm:.0f} mm (pared {hull_wall_t:.1f} mm, 2×M4 + 2×pines)",
+                spec=f"Semicasco popa hueco {sec_len:.0f}×{hull_w_mm:.0f}×{hull_h_mm:.0f} mm (pared {hull_wall_t:.1f} mm, pines alineación)",
                 qty=2,
                 unit_cost_usd=14.0,
                 total_cost_usd=28.0,
@@ -441,6 +521,42 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             ),
         ]
 
+        node_specs = [
+            ("left_hull_bow", left_bow_asm, [245, 158, 11, 255], 0.16, 0.34),
+            *(
+                [(f"left_hull_mid_{k + 1}", m, [240, 168, 10, 255], 0.16, 0.34) for k, m in enumerate(left_mids_asm)]
+            ),
+            ("left_hull_stern", left_stern_asm, [234, 179, 8, 255], 0.16, 0.34),
+            ("right_hull_bow", right_bow_asm, [245, 158, 11, 255], 0.16, 0.34),
+            *(
+                [(f"right_hull_mid_{k + 1}", m, [240, 168, 10, 255], 0.16, 0.34) for k, m in enumerate(right_mids_asm)]
+            ),
+            ("right_hull_stern", right_stern_asm, [234, 179, 8, 255], 0.16, 0.34),
+            ("bridge_deck", bridge_deck_asm, [42, 52, 66, 255], 0.28, 0.42),
+            ("solar_panel", solar_panel_asm, [15, 36, 72, 255], 0.45, 0.20),
+            ("thruster_left", thruster_left_asm, [14, 165, 233, 255], 0.28, 0.36),
+            ("thruster_right", thruster_right_asm, [14, 165, 233, 255], 0.28, 0.36),
+        ]
+        printable_parts = {
+            "hull_bow_section": hull_bow_print,
+            **({"hull_mid_section": hull_mid_print} if hull_mid_print is not None else {}),
+            "hull_stern_section": hull_stern_print,
+            "bridge_deck": bridge_deck_half,
+            "thruster_prop": thruster_prop,
+        }
+        explode_vectors = {
+            "left_hull_bow": [38.0, 24.0, 0.0],
+            **{f"left_hull_mid_{k + 1}": [0.0, 24.0, 0.0] for k in range(n_mid)},
+            "left_hull_stern": [-38.0, 24.0, 0.0],
+            "right_hull_bow": [38.0, -24.0, 0.0],
+            **{f"right_hull_mid_{k + 1}": [0.0, -24.0, 0.0] for k in range(n_mid)},
+            "right_hull_stern": [-38.0, -24.0, 0.0],
+            "bridge_deck": [0.0, 0.0, 32.0],
+            "solar_panel": [0.0, 0.0, 62.0],
+            "thruster_left": [-58.0, 24.0, 0.0],
+            "thruster_right": [-58.0, -24.0, 0.0],
+        }
+
         return package_project_exports(
             family_id=self.family_id,
             preset_id=preset["id"],
@@ -450,32 +566,9 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             material=material,
             printer_profile=printer_profile,
             output_dir=output_dir,
-            node_specs=[
-                ("left_hull_bow", left_bow_asm, [245, 158, 11, 255], 0.16, 0.34),
-                ("left_hull_stern", left_stern_asm, [234, 179, 8, 255], 0.16, 0.34),
-                ("right_hull_bow", right_bow_asm, [245, 158, 11, 255], 0.16, 0.34),
-                ("right_hull_stern", right_stern_asm, [234, 179, 8, 255], 0.16, 0.34),
-                ("bridge_deck", bridge_deck_asm, [42, 52, 66, 255], 0.28, 0.42),
-                ("solar_panel", solar_panel_asm, [15, 36, 72, 255], 0.45, 0.20),
-                ("thruster_left", thruster_left_asm, [14, 165, 233, 255], 0.28, 0.36),
-                ("thruster_right", thruster_right_asm, [14, 165, 233, 255], 0.28, 0.36),
-            ],
-            printable_parts={
-                "hull_bow_section": hull_bow_print,
-                "hull_stern_section": hull_stern_print,
-                "bridge_deck": bridge_deck_half,
-                "thruster_prop": thruster_prop,
-            },
-            explode_vectors={
-                "left_hull_bow": [28.0, 24.0, 0.0],
-                "left_hull_stern": [-28.0, 24.0, 0.0],
-                "right_hull_bow": [28.0, -24.0, 0.0],
-                "right_hull_stern": [-28.0, -24.0, 0.0],
-                "bridge_deck": [0.0, 0.0, 32.0],
-                "solar_panel": [0.0, 0.0, 62.0],
-                "thruster_left": [-48.0, 24.0, 0.0],
-                "thruster_right": [-48.0, -24.0, 0.0],
-            },
+            node_specs=node_specs,
+            printable_parts=printable_parts,
+            explode_vectors=explode_vectors,
             metrics=metrics,
             bom=bom,
             notes=[

@@ -1637,7 +1637,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v25.0 · R3F</span>
+            <span className="brand-badge">PRO v26.1 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1675,7 +1675,7 @@ export default function App() {
             className="btn-primary"
             style={{ padding: "5px 10px", fontSize: 11.5 }}
             onClick={() => setShowMissionModal(true)}
-            title="Diseñador Autónomo por Misión (Prompt-to-Robot v18.0)"
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v26.1)"
           >
             🧠 Prompt-to-Robot
           </button>

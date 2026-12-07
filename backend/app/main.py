@@ -174,7 +174,7 @@ MEDIA_TYPES: dict[str, str] = {
 app = FastAPI(
     title="RoboForge Studio API",
     description="Motor paramétrico CAD (build123d) y análisis estructural para eslabones robóticos.",
-    version="1.0.0",
+    version="26.1.0",
 )
 
 app.add_middleware(
@@ -795,6 +795,10 @@ def generate_arm_assembly(req: ArmAssemblyRequest) -> ArmAssemblyResponse:
     preset_info = presets_data.get("presets", {}).get(req.preset, {})
     preset_name = preset_info.get("name", req.preset)
 
+    arm_extra: dict[str, Any] = {}
+    if "dfm_audit" in ArmAssemblyResponse.model_fields and cad_result.get("dfm_audit") is not None:
+        arm_extra["dfm_audit"] = cad_result["dfm_audit"]
+
     return ArmAssemblyResponse(
         design_hash=design_hash,
         preset_name=preset_name,
@@ -815,6 +819,7 @@ def generate_arm_assembly(req: ArmAssemblyRequest) -> ArmAssemblyResponse:
         urdf_url=f"/api/files/{design_hash}/arm_assembly.urdf",
         mujoco_url=f"/api/files/{design_hash}/arm_mujoco.xml",
         bom_csv_url=f"/api/files/{design_hash}/arm_bom.csv",
+        **arm_extra,
     )
 
 

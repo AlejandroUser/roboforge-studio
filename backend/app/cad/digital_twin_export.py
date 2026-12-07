@@ -1,4 +1,4 @@
-"""RoboForge Studio Pro v23.0 — Universal Digital Twin Exporter (URDF + MuJoCo MJCF + ROS 2)."""
+"""RoboForge Studio Pro v26.1 — Universal Digital Twin Exporter (URDF + MuJoCo MJCF + ROS 2)."""
 
 from __future__ import annotations
 
@@ -12,20 +12,42 @@ from xml.etree import ElementTree as ET
 
 def _box_inertia(mass_kg: float, lx_m: float, ly_m: float, lz_m: float) -> tuple[float, float, float]:
     """Compute principal diagonal moments of inertia (ixx, iyy, izz) for a solid box."""
-    m = max(0.01, float(mass_kg))
+    m = max(1e-4, float(mass_kg))
     ixx = (m / 12.0) * (ly_m * ly_m + lz_m * lz_m)
     iyy = (m / 12.0) * (lx_m * lx_m + lz_m * lz_m)
     izz = (m / 12.0) * (lx_m * lx_m + ly_m * ly_m)
-    return max(ixx, 1e-6), max(iyy, 1e-6), max(izz, 1e-6)
+    return max(ixx, 1e-9), max(iyy, 1e-9), max(izz, 1e-9)
 
 
-def _estimate_mass_kg(metrics: dict[str, Any]) -> float:
+def _estimate_mass_kg(
+    family_id_or_metrics: str | dict[str, Any],
+    metrics: dict[str, Any] | None = None,
+) -> float:
+    """Estimate total assembly mass (kg) from family metrics before falling back to 1.25 kg."""
+    if isinstance(family_id_or_metrics, dict) and metrics is None:
+        m = family_id_or_metrics
+    else:
+        m = metrics or {}
     for key in ("total_mass_kg", "robot_mass_kg"):
-        if isinstance(metrics.get(key), (int, float)) and float(metrics[key]) > 0:
-            return float(metrics[key])
-    for key in ("auw_mass_g", "auw_g", "rov_mass_g", "usv_mass_g", "total_mass_g", "actuator_mass_g", "gripper_mass_g", "mass_g"):
-        if isinstance(metrics.get(key), (int, float)) and float(metrics[key]) > 0:
-            return float(metrics[key]) / 1000.0
+        if isinstance(m.get(key), (int, float)) and float(m[key]) > 0:
+            return float(m[key])
+    for key in (
+        "auw_mass_g",
+        "auw_g",
+        "total_mass_g",
+        "total_prop_mass_g",
+        "cad_mass_g",
+        "prop_mass_g",
+        "rov_mass_g",
+        "usv_mass_g",
+        "actuator_mass_g",
+        "gripper_mass_g",
+        "frame_mass_g",
+        "airframe_mass_g",
+        "mass_g",
+    ):
+        if isinstance(m.get(key), (int, float)) and float(m[key]) > 0:
+            return float(m[key]) / 1000.0
     return 1.25
 
 
@@ -72,6 +94,44 @@ def _infer_joints_for_family(family_id: str, metrics: dict[str, Any]) -> list[di
             {"name": "left_finger_joint", "parent": "base_link", "child": "left_finger", "xyz": (-0.025, 0.0, 0.045), "axis": (-1, 0, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
             {"name": "right_finger_joint", "parent": "base_link", "child": "right_finger", "xyz": (0.025, 0.0, 0.045), "axis": (1, 0, 0), "type": "prismatic", "limit": (0.0, 0.042), "size": (0.018, 0.014, 0.068), "mass": 0.045},
         ]
+    if fid == "propeller":
+        return [
+            {
+                "name": "prop_spin_joint",
+                "parent": "base_link",
+                "child": "prop_blades",
+                "xyz": (0.0, 0.0, 0.010),
+                "axis": (0, 0, 1),
+                "type": "continuous",
+                "size": (0.12, 0.02, 0.008),
+                "mass": 0.004,
+            }
+        ]
+    if fid == "camera_gimbal":
+        return [
+            {
+                "name": "gimbal_pitch_joint",
+                "parent": "base_link",
+                "child": "gimbal_pitch_frame",
+                "xyz": (0.0, 0.0, 0.032),
+                "axis": (0, 1, 0),
+                "type": "revolute",
+                "limit": (-1.57, 1.57),
+                "size": (0.055, 0.055, 0.025),
+                "mass": 0.032,
+            },
+            {
+                "name": "gimbal_roll_joint",
+                "parent": "gimbal_pitch_frame",
+                "child": "camera_cradle",
+                "xyz": (0.0, 0.0, 0.024),
+                "axis": (1, 0, 0),
+                "type": "revolute",
+                "limit": (-0.85, 0.85),
+                "size": (0.050, 0.050, 0.035),
+                "mass": 0.038,
+            },
+        ]
     return [{"name": "gimbal_pitch_joint", "parent": "base_link", "child": "payload_cradle", "xyz": (0.0, 0.0, 0.04), "axis": (0, 1, 0), "limit": (-1.57, 1.57), "size": (0.06, 0.06, 0.04), "mass": 0.15}]
 
 
@@ -87,13 +147,19 @@ def export_urdf_and_mjcf(
 ) -> tuple[Path, Path]:
     """Export ROS 2 compatible URDF and MuJoCo 4.0 validated MJCF XML for any RoboForge project."""
     safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in f"roboforge_{family_id}_{preset_id}").lower()
-    mass_kg = _estimate_mass_kg(metrics)
+    mass_kg = _estimate_mass_kg(family_id, metrics)
     lx = max(0.05, float(extents_mm[0]) / 1000.0)
     ly = max(0.05, float(extents_mm[1]) / 1000.0)
     lz = max(0.03, float(extents_mm[2]) / 1000.0)
-    joints = _infer_joints_for_family(family_id, metrics)
+    joints = [dict(j) for j in _infer_joints_for_family(family_id, metrics)]
     child_mass_sum = sum(float(j["mass"]) for j in joints)
-    base_mass = max(0.15, mass_kg - child_mass_sum)
+    min_floor = min(0.002, max(0.0005, mass_kg * 0.20))
+    if child_mass_sum > mass_kg * 0.80 and child_mass_sum > 0.0:
+        mass_scale = (mass_kg * 0.75) / child_mass_sum
+        for j in joints:
+            j["mass"] = max(0.0005, float(j["mass"]) * mass_scale)
+        child_mass_sum = sum(float(j["mass"]) for j in joints)
+    base_mass = max(min_floor, mass_kg - child_mass_sum)
     ixx, iyy, izz = _box_inertia(base_mass, lx, ly, lz)
 
     # 1. Build ROS 2 / Gazebo URDF
@@ -318,8 +384,8 @@ def _build_workcell_arm_urdf_xml(
     payload_kg: float,
     rated_torque_nm: float,
 ) -> str:
-    """Build a valid 6-DOF URDF matching the workcell arm's exact kinematics and CAD visual mesh."""
-    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    """Build a valid 6-DOF articulated URDF matching the workcell arm's exact kinematics."""
+    scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
     r_base = 0.068 * scale
     r_upper = 0.036 * scale
     r_fore = 0.028 * scale
@@ -342,7 +408,6 @@ def _build_workcell_arm_urdf_xml(
         radius: float,
         length: float,
         *,
-        include_glb_visual: bool = False,
         rgba: str = "0.75 0.80 0.86 1.0",
     ) -> None:
         link_el = ET.SubElement(robot_el, "link", name=link_name)
@@ -361,24 +426,19 @@ def _build_workcell_arm_urdf_xml(
             izz=f"{izz:.6f}",
         )
         vis = ET.SubElement(link_el, "visual")
-        if include_glb_visual:
-            ET.SubElement(vis, "origin", xyz="0 0 0", rpy="1.5707963 0 0")
-            vg = ET.SubElement(vis, "geometry")
-            ET.SubElement(vg, "mesh", filename=f"package://{pkg_name}/meshes/arm_visual.glb", scale="1 1 1")
-        else:
-            ET.SubElement(vis, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
-            vg = ET.SubElement(vis, "geometry")
-            ET.SubElement(vg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
-            vmat = ET.SubElement(vis, "material", name=f"{link_name}_mat")
-            ET.SubElement(vmat, "color", rgba=rgba)
+        ET.SubElement(vis, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
+        vg = ET.SubElement(vis, "geometry")
+        ET.SubElement(vg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
+        vmat = ET.SubElement(vis, "material", name=f"{link_name}_mat")
+        ET.SubElement(vmat, "color", rgba=rgba)
 
         col = ET.SubElement(link_el, "collision")
         ET.SubElement(col, "origin", xyz=f"0 0 {length * 0.5:.4f}", rpy="0 0 0")
         cg = ET.SubElement(col, "geometry")
         ET.SubElement(cg, "cylinder", radius=f"{radius:.4f}", length=f"{max(0.01, length):.4f}")
 
-    # Root base_link + pedestal (carries the full build123d GLB visual reference)
-    _add_cylinder_link("base_link", m_ped, r_base, pedestal_h, include_glb_visual=True, rgba="0.18 0.22 0.28 1.0")
+    # Clean articulated per-link visual + collision geometry on all 7 links (no static GLB dump on base_link)
+    _add_cylinder_link("base_link", m_ped, r_base, pedestal_h, rgba="0.18 0.22 0.28 1.0")
     _add_cylinder_link("shoulder_link", m_shoulder, r_base * 0.82, base_h, rgba="0.22 0.68 0.94 1.0")
     _add_cylinder_link("upper_arm_link", m_upper, r_upper, L1, rgba="0.84 0.88 0.92 1.0")
     _add_cylinder_link("forearm_link", m_fore, r_fore, L2, rgba="0.76 0.82 0.88 1.0")
@@ -438,15 +498,68 @@ def _build_workcell_scene_xacro(
     l3b: float,
     ee_offset: float,
     rated_torque_nm: float,
+    payload_kg: float = 2.0,
 ) -> str:
     """Build a multi-arm Xacro scene instantiating arm_0..arm_{N-1} and the conveyor box."""
-    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
     r_base = 0.068 * scale
     r_upper = 0.036 * scale
     r_fore = 0.028 * scale
     r_wrist = 0.022 * scale
+    r_ee = r_wrist * 0.95
     eff_big = max(20.0, rated_torque_nm)
     eff_small = max(12.0, rated_torque_nm * 0.45)
+
+    m_ped = max(2.0, 4.5 * scale)
+    m_shoulder = 1.6 * scale + 0.12 * payload_kg
+    m_upper = 1.4 * scale + 0.18 * payload_kg
+    m_fore = 1.1 * scale + 0.14 * payload_kg
+    m_wrist_a = 0.225 * scale + 0.03 * payload_kg
+    m_wrist_b = 0.225 * scale + 0.03 * payload_kg
+    m_ee = max(0.35, 0.30 * scale + payload_kg)
+
+    def _xacro_link_block(
+        suffix: str,
+        mass: float,
+        radius: float,
+        length: float,
+        rgba: str,
+    ) -> str:
+        ixx, iyy, izz = _box_inertia(mass, radius * 2.0, radius * 2.0, max(0.02, length))
+        clen = max(0.01, length)
+        half_z = length * 0.5
+        return (
+            f'    <link name="${{prefix}}_{suffix}">\n'
+            f'      <inertial>\n'
+            f'        <origin xyz="0 0 {half_z:.4f}" rpy="0 0 0"/>\n'
+            f'        <mass value="{mass:.4f}"/>\n'
+            f'        <inertia ixx="{ixx:.6f}" ixy="0" ixz="0" iyy="{iyy:.6f}" iyz="0" izz="{izz:.6f}"/>\n'
+            f'      </inertial>\n'
+            f'      <visual>\n'
+            f'        <origin xyz="0 0 {half_z:.4f}" rpy="0 0 0"/>\n'
+            f'        <geometry>\n'
+            f'          <cylinder radius="{radius:.4f}" length="{clen:.4f}"/>\n'
+            f'        </geometry>\n'
+            f'        <material name="${{prefix}}_{suffix}_mat">\n'
+            f'          <color rgba="{rgba}"/>\n'
+            f'        </material>\n'
+            f'      </visual>\n'
+            f'      <collision>\n'
+            f'        <origin xyz="0 0 {half_z:.4f}" rpy="0 0 0"/>\n'
+            f'        <geometry>\n'
+            f'          <cylinder radius="{radius:.4f}" length="{clen:.4f}"/>\n'
+            f'        </geometry>\n'
+            f'      </collision>\n'
+            f'    </link>'
+        )
+
+    base_link_xml = _xacro_link_block("base_link", m_ped, r_base, pedestal_h, "0.18 0.22 0.28 1.0")
+    shoulder_link_xml = _xacro_link_block("shoulder_link", m_shoulder, r_base * 0.82, base_h, "0.22 0.68 0.94 1.0")
+    upper_arm_link_xml = _xacro_link_block("upper_arm_link", m_upper, r_upper, L1, "0.84 0.88 0.92 1.0")
+    forearm_link_xml = _xacro_link_block("forearm_link", m_fore, r_fore, L2, "0.76 0.82 0.88 1.0")
+    wrist_roll_link_xml = _xacro_link_block("wrist_roll_link", m_wrist_a, r_wrist, l3a, "0.26 0.34 0.44 1.0")
+    wrist_pitch_link_xml = _xacro_link_block("wrist_pitch_link", m_wrist_b, r_wrist * 0.9, l3b, "0.52 0.60 0.70 1.0")
+    ee_link_xml = _xacro_link_block("ee_link", m_ee, r_ee, ee_offset, "0.88 0.42 0.30 1.0")
 
     cx = float(conveyor.get("x", 0.0))
     cy = float(conveyor.get("y", conveyor.get("y_offset_m", 0.35)))
@@ -506,27 +619,9 @@ def _build_workcell_scene_xacro(
       <origin xyz="${{x}} ${{y}} ${{z}}" rpy="0 0 ${{yaw}}"/>
     </joint>
 
-    <link name="${{prefix}}_base_link">
-      <visual>
-        <origin xyz="0 0 0" rpy="1.5707963 0 0"/>
-        <geometry>
-          <mesh filename="package://{pkg_name}/meshes/arm_visual.glb" scale="1 1 1"/>
-        </geometry>
-      </visual>
-      <collision>
-        <origin xyz="0 0 {pedestal_h * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry>
-          <cylinder radius="{r_base:.4f}" length="{pedestal_h:.4f}"/>
-        </geometry>
-      </collision>
-    </link>
+{base_link_xml}
 
-    <link name="${{prefix}}_shoulder_link">
-      <collision>
-        <origin xyz="0 0 {base_h * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_base * 0.82:.4f}" length="{base_h:.4f}"/></geometry>
-      </collision>
-    </link>
+{shoulder_link_xml}
     <joint name="${{prefix}}_j0" type="revolute">
       <parent link="${{prefix}}_base_link"/>
       <child link="${{prefix}}_shoulder_link"/>
@@ -535,12 +630,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-3.1416" upper="3.1416" effort="{eff_big:.2f}" velocity="3.14"/>
     </joint>
 
-    <link name="${{prefix}}_upper_arm_link">
-      <collision>
-        <origin xyz="0 0 {L1 * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_upper:.4f}" length="{L1:.4f}"/></geometry>
-      </collision>
-    </link>
+{upper_arm_link_xml}
     <joint name="${{prefix}}_j1" type="revolute">
       <parent link="${{prefix}}_shoulder_link"/>
       <child link="${{prefix}}_upper_arm_link"/>
@@ -549,12 +639,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-2.35" upper="2.35" effort="{eff_big:.2f}" velocity="3.14"/>
     </joint>
 
-    <link name="${{prefix}}_forearm_link">
-      <collision>
-        <origin xyz="0 0 {L2 * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_fore:.4f}" length="{L2:.4f}"/></geometry>
-      </collision>
-    </link>
+{forearm_link_xml}
     <joint name="${{prefix}}_j2" type="revolute">
       <parent link="${{prefix}}_upper_arm_link"/>
       <child link="${{prefix}}_forearm_link"/>
@@ -563,12 +648,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-2.60" upper="2.60" effort="{eff_big * 0.85:.2f}" velocity="3.50"/>
     </joint>
 
-    <link name="${{prefix}}_wrist_roll_link">
-      <collision>
-        <origin xyz="0 0 {l3a * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_wrist:.4f}" length="{l3a:.4f}"/></geometry>
-      </collision>
-    </link>
+{wrist_roll_link_xml}
     <joint name="${{prefix}}_j3" type="revolute">
       <parent link="${{prefix}}_forearm_link"/>
       <child link="${{prefix}}_wrist_roll_link"/>
@@ -577,12 +657,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-3.1416" upper="3.1416" effort="{eff_small:.2f}" velocity="5.00"/>
     </joint>
 
-    <link name="${{prefix}}_wrist_pitch_link">
-      <collision>
-        <origin xyz="0 0 {l3b * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_wrist * 0.9:.4f}" length="{l3b:.4f}"/></geometry>
-      </collision>
-    </link>
+{wrist_pitch_link_xml}
     <joint name="${{prefix}}_j4" type="revolute">
       <parent link="${{prefix}}_wrist_roll_link"/>
       <child link="${{prefix}}_wrist_pitch_link"/>
@@ -591,12 +666,7 @@ def _build_workcell_scene_xacro(
       <limit lower="-2.40" upper="2.40" effort="{eff_small:.2f}" velocity="5.00"/>
     </joint>
 
-    <link name="${{prefix}}_ee_link">
-      <collision>
-        <origin xyz="0 0 {ee_offset * 0.5:.4f}" rpy="0 0 0"/>
-        <geometry><cylinder radius="{r_wrist * 0.85:.4f}" length="{ee_offset:.4f}"/></geometry>
-      </collision>
-    </link>
+{ee_link_xml}
     <joint name="${{prefix}}_j5" type="revolute">
       <parent link="${{prefix}}_wrist_pitch_link"/>
       <child link="${{prefix}}_ee_link"/>
@@ -605,7 +675,12 @@ def _build_workcell_scene_xacro(
       <limit lower="-3.1416" upper="3.1416" effort="{eff_small * 0.7:.2f}" velocity="6.28"/>
     </joint>
 
-    <link name="${{prefix}}_tcp_link"/>
+    <link name="${{prefix}}_tcp_link">
+      <inertial>
+        <mass value="0.0100"/>
+        <inertia ixx="0.00001" ixy="0" ixz="0" iyy="0.00001" iyz="0" izz="0.00001"/>
+      </inertial>
+    </link>
     <joint name="${{prefix}}_tcp_joint" type="fixed">
       <parent link="${{prefix}}_ee_link"/>
       <child link="${{prefix}}_tcp_link"/>
@@ -715,7 +790,7 @@ def export_workcell_ros2_package(
     L1 = float(m0.get("L1", 0.34))
     L2 = float(m0.get("L2", 0.30))
     L3 = float(m0.get("L3", 0.12))
-    scale = max(0.75, min(1.85, (L1 + L2) / 0.72))
+    scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
     pedestal_h = float(m0.get("pedestal_h", 0.22 * scale))
     base_h = float(m0.get("base_h", 0.08))
     l3a = float(m0.get("l3a", L3 * 0.45))
@@ -730,8 +805,8 @@ def export_workcell_ros2_package(
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>{pkg_name}</name>
-  <version>26.0.0</version>
-  <description>RoboForge Studio Pro v26.0 multi-arm ROS 2 / MoveIt 2 / Gazebo workcell package ({domain_id}, {n_arms} arms).</description>
+  <version>26.1.0</version>
+  <description>RoboForge Studio Pro v26.1 multi-arm ROS 2 / MoveIt 2 / Gazebo workcell package ({domain_id}, {n_arms} arms).</description>
   <maintainer email="engineering@roboforge.local">RoboForge Studio Pro</maintainer>
   <license>Apache-2.0</license>
 
@@ -796,6 +871,7 @@ ament_package()
         l3b=l3b,
         ee_offset=ee_offset,
         rated_torque_nm=rated_torque_nm,
+        payload_kg=payload_kg,
     )
     (urdf_dir / "workcell_scene.urdf.xacro").write_text(scene_xacro, encoding="utf-8")
 

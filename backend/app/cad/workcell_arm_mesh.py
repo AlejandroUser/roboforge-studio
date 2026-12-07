@@ -1,4 +1,4 @@
-"""RoboForge Studio Pro v25.2 — Parametric build123d CAD Assembly Meshes for Workcell Arms.
+"""RoboForge Studio Pro v26.1 — Parametric build123d CAD Assembly Meshes for Workcell Arms.
 
 Generates cached, multi-node PBR `.glb` assemblies for 6-DOF robotic arms in the exact
 Three.js Y-up joint-local frames (in meters) used by `WorkcellViewport.tsx`, preserving
@@ -38,7 +38,7 @@ from .hardware_parts import (
     build_vacuum_nozzle,
 )
 
-WORKCELL_MESH_CACHE_VERSION = "v26.0a"
+WORKCELL_MESH_CACHE_VERSION = "v26.1a"
 WORKCELL_MESH_DIR = EXPORTS_ROOT / "workcell_meshes"
 
 VALID_LINK_STYLES = {
@@ -144,11 +144,22 @@ _DOMAIN_ALIASES: dict[str, str] = {
 
 
 def resolve_domain_cad_preset(domain_id: str, link_style: str = "auto") -> tuple[str, str, dict[str, Any]]:
-    """Resolve canonical domain key, effective link_style, and PBR/tool preset."""
-    canon = _DOMAIN_ALIASES.get(domain_id, domain_id)
-    preset = _DOMAIN_CAD_PRESETS.get(canon, _DOMAIN_CAD_PRESETS["pick_and_place"])
+    """Resolve canonical domain key, effective link_style, and PBR/tool preset.
+
+    Strictly validates `domain_id` against known aliases and `_DOMAIN_CAD_PRESETS`
+    to prevent path traversal and unbounded cache file creation.
+    """
+    raw = (domain_id or "").strip()
+    if not raw or ".." in raw or "/" in raw or "\\" in raw:
+        raise ValueError(f"Unknown or invalid workcell domain_id: {domain_id!r}")
+    canon = _DOMAIN_ALIASES.get(raw, raw)
+    if canon not in _DOMAIN_CAD_PRESETS:
+        raise ValueError(f"Unknown or invalid workcell domain_id: {domain_id!r}")
+    preset = _DOMAIN_CAD_PRESETS[canon]
     style = (link_style or "auto").strip().lower()
-    if style not in VALID_LINK_STYLES or style == "auto":
+    if style not in VALID_LINK_STYLES:
+        raise ValueError(f"Unknown or invalid link_style: {link_style!r}")
+    if style == "auto":
         style = str(preset["link_style"])
     return canon, style, preset
 
@@ -634,7 +645,7 @@ def build_workcell_arm_glb(
     l3b_mm = max(28.0, float(l3b) * 1000.0)
     ee_mm = max(35.0, float(ee_offset) * 1000.0)
 
-    scale = max(0.75, min(1.85, (float(L1) + float(L2)) / 0.72))
+    scale = max(0.75, min(2.40, (float(L1) + float(L2)) / 0.72))
 
     # 1. Pedestal (y: 0 -> pedestal_h)
     ped_part = _build_pedestal_part(ped_mm, scale)

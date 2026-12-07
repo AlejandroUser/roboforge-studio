@@ -1,4 +1,4 @@
-"""RoboForge Studio Pro v25.1 — MuJoCo 4.0 Solo & Multi-Arm Chain Workcell Simulator.
+"""RoboForge Studio Pro v26.1 — MuJoCo 4.0 Solo & Multi-Arm Chain Workcell Simulator.
 
 Builds parametric MJCF workcells (1..4 articulated 6-DOF arms, shared conveyor,
 station pads, and workpiece), solves exact analytical 6-DOF IK to conveyor &
@@ -79,7 +79,7 @@ def _compute_base_poses(
 
 def _compute_arm_dimensions(L1: float, L2: float, L3: float) -> dict[str, float]:
     """Return exact MJCF link dimensions shared by MJCF builder, IK, FK, and R3F viewport."""
-    scale = max(0.75, min(3.60, (L1 + L2) / 0.72))
+    scale = max(0.75, min(2.40, (L1 + L2) / 0.72))
     pedestal_h = 0.22 * scale
     l3a = L3 * 0.45
     l3b = L3 * 0.55

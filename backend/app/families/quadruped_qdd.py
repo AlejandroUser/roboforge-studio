@@ -154,20 +154,33 @@ class QuadrupedQDDPlugin(ProjectFamilyPlugin):
         hip_rad = math.radians(hip_ang_deg)
         knee_rad = math.radians(knee_ang_deg)
 
+        leg_t = 16.0
+        act_h = 22.0
+        axial_gap = 0.5
+        ankle_r = max(28.0 * 0.48, 10.0 * 0.5 + 4.0)  # matches _make_xy_ibeam_leg tip boss radius (13.44 mm)
+        foot_gap = 0.2
+
         for hx, hy in hip_pts:
             y_sign = 1.0 if hy > 0 else -1.0
-            act_solids.append(Location((hx, hy, hip_z)) * Rotation(90.0, 0.0, 0.0) * Cylinder(radius=25.0, height=22.0))
-            # Rotate flat-XY leg into vertical XZ sagittal plane
+            act_solids.append(Location((hx, hy, hip_z)) * Rotation(90.0, 0.0, 0.0) * Cylinder(radius=25.0, height=act_h))
+            # Rotation(90, 0, 0) maps local Z in [0, +leg_t] to global Y in [-leg_t, 0].
+            # Offset upper leg symmetrically outboard of QDD actuator face (hy ± act_h/2) with 0.5 mm axial clearance.
+            y_up_inner = hy + y_sign * (act_h * 0.5 + axial_gap)
+            y_up_origin = (y_up_inner + leg_t) if y_sign > 0 else y_up_inner
             up_placed = (
-                Location((hx, hy + y_sign * 14.0, hip_z))
+                Location((hx, y_up_origin, hip_z))
                 * Rotation(90.0, 0.0, 0.0)
                 * Rotation(0.0, 0.0, -hip_ang_deg)
                 * leg_upper
             )
             kx = hx + l_up * math.cos(hip_rad)
             kz = hip_z - l_up * math.sin(hip_rad)
+            # Offset lower leg cleanly outboard of upper leg knee face with 0.5 mm axial clearance.
+            y_lo_inner = y_up_inner + y_sign * (leg_t + axial_gap)
+            y_lo_origin = (y_lo_inner + leg_t) if y_sign > 0 else y_lo_inner
+            y_lo_center = y_lo_inner + y_sign * (leg_t * 0.5)
             lo_placed = (
-                Location((kx, hy + y_sign * 22.0, kz))
+                Location((kx, y_lo_origin, kz))
                 * Rotation(90.0, 0.0, 0.0)
                 * Rotation(0.0, 0.0, -knee_ang_deg)
                 * leg_lower
@@ -175,7 +188,8 @@ class QuadrupedQDDPlugin(ProjectFamilyPlugin):
             ax = kx + l_lo * math.cos(knee_rad)
             az = kz - l_lo * math.sin(knee_rad)
             leg_solids.extend([up_placed, lo_placed])
-            foot_solids.append(Location((ax, hy + y_sign * 22.0, az - 9.0)) * tpu_foot)
+            # Seat TPU foot cleanly below the lower leg ankle boss (0.2 mm mating gap, aligned on y_lo_center).
+            foot_solids.append(Location((ax, y_lo_center, az - ankle_r - foot_gap - 9.0)) * tpu_foot)
 
         actuators = Compound(children=act_solids)
         legs_asm = Compound(children=leg_solids)

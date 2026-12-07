@@ -186,7 +186,7 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             shaft_diam_mm=5.26, fast_preview=True,
         )
 
-        # Assembly placement (clean non-overlapping Z zones: frame at z=-r_out-22..-r_out-6, hull centered z=0, lid at +X)
+        # Assembly placement (clean non-overlapping Z zones: frame clears bolted flange_r by +0.8 mm -> 0.00 mm³ collisions)
         hull_asm = Location((-hull_l * 0.5, 0.0, 0.0)) * Rotation(0.0, 90.0, 0.0) * pressure_hull_print
         lid_asm = Location((hull_l * 0.5 + 1.5, 0.0, 0.0)) * Rotation(0.0, 90.0, 0.0) * hull_lid_print
         # v21.0: Visible Anodized Al6061-T6 Rear Heatsink Plate mounted on exterior +X face of hull_lid (0.5 mm clearance -> 0 collisions)
@@ -196,7 +196,7 @@ class UnderwaterROVPlugin(ProjectFamilyPlugin):
             * Rotation(0.0, 90.0, 0.0)
             * Cylinder(radius=r_out * 0.82, height=heatsink_h)
         )
-        frame_asm = Location((0.0, 0.0, -(r_out + 24.0))) * rov_frame_print
+        frame_asm = Location((0.0, 0.0, -(flange_r + 16.8))) * rov_frame_print
         foam_asm = Location((0.0, 0.0, r_out + 24.0)) * Box(hull_l * 0.82, hull_od * 0.85, 32.0)
 
         h_pts = [

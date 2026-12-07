@@ -252,20 +252,25 @@ def _build_wrist_and_tcp(
     wrist_mm: float,
     pitch_deg: float,
     payload_scale: float,
+    *,
+    x_start_mm: float = 0.0,
+    flange_gap_mm: float = 0.0,
 ) -> tuple[Part, Part]:
-    """Build the wrist tube and ISO-style 4-bolt TCP tool flange."""
+    """Build the wrist tube and ISO-style 4-bolt TCP tool flange with optional axial clearances."""
     tube_r = 13.0 * payload_scale
     flange_r = 18.5 * payload_scale
     flange_h = 8.0
-    tube_len = max(12.0, wrist_mm - flange_h)
+    tube_len = max(12.0, wrist_mm - x_start_mm - flange_h - flange_gap_mm)
+    tube_x_mid = x_start_mm + tube_len / 2.0
+    flange_x_mid = x_start_mm + tube_len + flange_gap_mm + flange_h / 2.0
 
-    # Local frame: tube along +X from x=0 to x=tube_len, flange from x=tube_len to x=wrist_mm
+    # Local frame: tube along +X from x_start_mm..x_start_mm+tube_len, flange after flange_gap_mm
     tube_local = (
-        Location((tube_len / 2.0, 0.0, 0.0), (0.0, 90.0, 0.0))
+        Location((tube_x_mid, 0.0, 0.0), (0.0, 90.0, 0.0))
         * Cylinder(radius=tube_r, height=tube_len)
     )
     flange_local = (
-        Location((tube_len + flange_h / 2.0, 0.0, 0.0), (0.0, 90.0, 0.0))
+        Location((flange_x_mid, 0.0, 0.0), (0.0, 90.0, 0.0))
         * Cylinder(radius=flange_r, height=flange_h)
     )
     # 4×M4 TCP bolt holes
@@ -275,7 +280,7 @@ def _build_wrist_and_tcp(
         hy = pcd_r * math.cos(ang)
         hz = pcd_r * math.sin(ang)
         bolt = (
-            Location((tube_len + flange_h / 2.0, hy, hz), (0.0, 90.0, 0.0))
+            Location((flange_x_mid, hy, hz), (0.0, 90.0, 0.0))
             * Cylinder(radius=2.2, height=flange_h + 4.0)
         )
         try:
@@ -294,11 +299,15 @@ def build_and_export_arm_assembly(
     out_dir: Path,
     design_hash: str,
 ) -> dict[str, Any]:
-    """Build articulated 3D robotic arm assembly, export STEP/STL/GLB, and return segment volumes."""
+    """Build articulated 3D robotic arm assembly, export STEP/STL/GLB/ROS2, run Goldfish DFM, and return segment volumes."""
+    from .dfm_auditor import audit_assembly_dfm, compute_design_quality_score
+    from .digital_twin_export import export_ros2_package_files
+
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Scale cross-section cleanly with payload
     scale = max(0.82, min(1.35, 0.88 + 0.12 * math.sqrt(req.payload_kg)))
+    gap = 0.6  # Clean mechanical axial/radial clearance (0.00 mm³ B-Rep overlap)
 
     a1_deg = req.shoulder_joint_deg
     a2_deg = a1_deg + req.elbow_joint_deg
@@ -307,17 +316,43 @@ def build_and_export_arm_assembly(
     a1 = math.radians(a1_deg)
     a2 = math.radians(a2_deg)
 
-    p0 = (0.0, 0.0, req.base_height_mm)
-    p1 = (p0[0] + req.upper_arm_mm * math.cos(a1), 0.0, p0[2] + req.upper_arm_mm * math.sin(a1))
-    p2 = (p1[0] + req.forearm_mm * math.cos(a2), 0.0, p1[2] + req.forearm_mm * math.sin(a2))
-
-    # 1. Base pedestal
-    base_part = _build_base_pedestal(req.base_height_mm, scale)
-
-    # 2. Upper arm & Forearm styled bionic links
+    # 1. Cross-section dimensions & stepped cobot Y-layers (zero pairwise B-Rep collisions)
     upper_t = round(24.0 * scale, 1)
     forearm_t = round(19.0 * scale, 1)
+    r_shoulder = 27.0 * scale
+    r_elbow = 21.0 * scale
+    r_wrist = 16.0 * scale
 
+    len_j1 = round(34.0 * scale, 1)
+    len_j2 = round(28.0 * scale, 1)
+    len_j3 = round(22.0 * scale, 1)
+    # _build_joint_housing adds a +/-3 mm endcap along Y
+    half_j1 = len_j1 * 0.5 + 3.0
+    half_j2 = len_j2 * 0.5 + 3.0
+    half_j3 = len_j3 * 0.5 + 3.0
+
+    y_j1 = 0.0
+    y_upper = half_j1 + gap + upper_t * 0.5
+    y_j2 = y_upper + upper_t * 0.5 + gap + half_j2
+    y_forearm = y_j2 + half_j2 + gap + forearm_t * 0.5
+    y_j3 = y_forearm + forearm_t * 0.5 + gap + half_j3
+
+    p0_j1 = (0.0, y_j1, float(req.base_height_mm))
+    p0_up = (0.0, y_upper, float(req.base_height_mm))
+    p1_x = p0_up[0] + req.upper_arm_mm * math.cos(a1)
+    p1_z = p0_up[2] + req.upper_arm_mm * math.sin(a1)
+    p1_j2 = (p1_x, y_j2, p1_z)
+    p1_fore = (p1_x, y_forearm, p1_z)
+    p2_x = p1_fore[0] + req.forearm_mm * math.cos(a2)
+    p2_z = p1_fore[2] + req.forearm_mm * math.sin(a2)
+    p2_j3 = (p2_x, y_j3, p2_z)
+
+    # 2. Base pedestal terminated cleanly below shoulder housing & upper-arm root boss
+    upper_root_r = max(20.0, min(110.0, 44.0 * scale * 1.12)) * 0.5
+    base_pedestal_h = max(24.0, float(req.base_height_mm) - max(r_shoulder, upper_root_r) - gap)
+    base_part = _build_base_pedestal(base_pedestal_h, scale)
+
+    # 3. Upper arm & Forearm styled bionic links on dedicated Y-layers
     upper_raw = _build_styled_segment(
         length_mm=req.upper_arm_mm,
         root_w=44.0 * scale,
@@ -325,7 +360,7 @@ def build_and_export_arm_assembly(
         thickness=upper_t,
         style=req.link_style,
     )
-    upper_part = _place_link_in_xz(upper_raw, p0, a1_deg)
+    upper_part = _place_link_in_xz(upper_raw, p0_up, a1_deg)
 
     forearm_raw = _build_styled_segment(
         length_mm=req.forearm_mm,
@@ -334,16 +369,23 @@ def build_and_export_arm_assembly(
         thickness=forearm_t,
         style=req.link_style,
     )
-    forearm_part = _place_link_in_xz(forearm_raw, p1, a2_deg)
+    forearm_part = _place_link_in_xz(forearm_raw, p1_fore, a2_deg)
 
-    # 3. Joint housings (Shoulder, Elbow, Wrist)
-    j_shoulder = _build_joint_housing(p0, radius=27.0 * scale, length_y=upper_t + 24.0)
-    j_elbow = _build_joint_housing(p1, radius=21.0 * scale, length_y=upper_t + 18.0)
-    j_wrist = _build_joint_housing(p2, radius=16.0 * scale, length_y=forearm_t + 14.0)
-    joints_compound = Compound(children=[j_shoulder, j_elbow, j_wrist])
+    # 4. Joint housings (Shoulder, Elbow, Wrist) on dedicated Y-layers
+    j_shoulder = _build_joint_housing(p0_j1, radius=r_shoulder, length_y=len_j1)
+    j_elbow = _build_joint_housing(p1_j2, radius=r_elbow, length_y=len_j2)
+    j_wrist = _build_joint_housing(p2_j3, radius=r_wrist, length_y=len_j3)
 
-    # 4. Wrist tube + TCP flange
-    wrist_tube, tcp_flange = _build_wrist_and_tcp(p2, req.wrist_mm, a3_deg, scale)
+    # 5. Wrist tube + TCP flange starting cleanly outside wrist housing radius
+    wrist_x_start = r_wrist + gap
+    wrist_tube, tcp_flange = _build_wrist_and_tcp(
+        p2_j3,
+        req.wrist_mm,
+        a3_deg,
+        scale,
+        x_start_mm=wrist_x_start,
+        flange_gap_mm=gap,
+    )
 
     # Compute exact solid volumes (mm³) for physics/BOM evaluation
     segment_volumes_mm3 = {
@@ -366,26 +408,46 @@ def build_and_export_arm_assembly(
     if not (stl_path.exists() and stl_path.stat().st_size > 0):
         export_stl(full_assembly, str(stl_path), tolerance=0.14, angular_tolerance=0.22)
 
+    # Build semantic meshes (used for both hierarchical GLB and Goldfish DFM audit)
+    link_rgba = _hex_to_rgba(str(material.get("color_hex", "")), [62, 184, 204, 255])
+    joint_rgba = [42, 48, 62, 255]
+
+    def _named_mesh(
+        part: Part | Compound,
+        rgba: list[int],
+        metallic: float,
+        roughness: float,
+        geom_name: str,
+    ) -> trimesh.Trimesh:
+        m = _part_to_trimesh(part, rgba, metallic, roughness, geom_name)
+        m.metadata.pop("file_name", None)
+        m.metadata["name"] = geom_name
+        return m
+
     # Export hierarchical multi-material GLB scene for 60 FPS real-time FK in Three.js
     if not (glb_path.exists() and glb_path.stat().st_size > 0):
-        import numpy as np
         from trimesh.transformations import rotation_matrix, translation_matrix
 
-        link_rgba = _hex_to_rgba(str(material.get("color_hex", "")), [62, 184, 204, 255])
-        joint_rgba = [42, 48, 62, 255]
-
-        # Local zero-pose meshes (each segment starts at origin along +X in XZ plane)
-        upper_local = _place_link_in_xz(upper_raw, (0.0, 0.0, 0.0), 0.0)
-        forearm_local = _place_link_in_xz(forearm_raw, (0.0, 0.0, 0.0), 0.0)
-        j_shoulder_local = _build_joint_housing((0.0, 0.0, 0.0), radius=27.0 * scale, length_y=upper_t + 24.0)
-        j_elbow_local = _build_joint_housing((0.0, 0.0, 0.0), radius=21.0 * scale, length_y=upper_t + 18.0)
-        j_wrist_local = _build_joint_housing((0.0, 0.0, 0.0), radius=16.0 * scale, length_y=forearm_t + 14.0)
-        wrist_local, tcp_local = _build_wrist_and_tcp((0.0, 0.0, 0.0), req.wrist_mm, 0.0, scale)
+        # Local zero-pose meshes aligned to exact stepped Y-layers
+        upper_local = _place_link_in_xz(upper_raw, (0.0, y_upper, 0.0), 0.0)
+        forearm_local = _place_link_in_xz(forearm_raw, (0.0, y_forearm, 0.0), 0.0)
+        j_shoulder_local = _build_joint_housing((0.0, y_j1, 0.0), radius=r_shoulder, length_y=len_j1)
+        j_elbow_local = _build_joint_housing((0.0, y_j2, 0.0), radius=r_elbow, length_y=len_j2)
+        j_wrist_local = _build_joint_housing((0.0, y_j3, 0.0), radius=r_wrist, length_y=len_j3)
+        wrist_local, tcp_local = _build_wrist_and_tcp(
+            (0.0, y_j3, 0.0),
+            req.wrist_mm,
+            0.0,
+            scale,
+            x_start_mm=wrist_x_start,
+            flange_gap_mm=gap,
+        )
 
         scene = trimesh.Scene()
         scene.add_geometry(
-            _part_to_trimesh(base_part, [74, 88, 108, 255], 0.65, 0.35, "arm_base"),
+            _named_mesh(base_part, [74, 88, 108, 255], 0.65, 0.35, "base_pedestal"),
             node_name="base_pedestal",
+            geom_name="base_pedestal",
             parent_node_name="world",
         )
 
@@ -395,13 +457,15 @@ def build_and_export_arm_assembly(
         )
         scene.graph.update(frame_to="joint_shoulder", frame_from="world", matrix=t_j1)
         scene.add_geometry(
-            _part_to_trimesh(j_shoulder_local, joint_rgba, 0.72, 0.30, "shoulder_housing"),
+            _named_mesh(j_shoulder_local, joint_rgba, 0.72, 0.30, "shoulder_housing"),
             node_name="shoulder_housing",
+            geom_name="shoulder_housing",
             parent_node_name="joint_shoulder",
         )
         scene.add_geometry(
-            _part_to_trimesh(upper_local, link_rgba, 0.55, 0.32, "upper_arm_link"),
+            _named_mesh(upper_local, link_rgba, 0.55, 0.32, "upper_arm_link"),
             node_name="upper_arm_link",
+            geom_name="upper_arm_link",
             parent_node_name="joint_shoulder",
         )
 
@@ -411,13 +475,15 @@ def build_and_export_arm_assembly(
         )
         scene.graph.update(frame_to="joint_elbow", frame_from="joint_shoulder", matrix=t_j2)
         scene.add_geometry(
-            _part_to_trimesh(j_elbow_local, joint_rgba, 0.72, 0.30, "elbow_housing"),
+            _named_mesh(j_elbow_local, joint_rgba, 0.72, 0.30, "elbow_housing"),
             node_name="elbow_housing",
+            geom_name="elbow_housing",
             parent_node_name="joint_elbow",
         )
         scene.add_geometry(
-            _part_to_trimesh(forearm_local, link_rgba, 0.55, 0.32, "forearm_link"),
+            _named_mesh(forearm_local, link_rgba, 0.55, 0.32, "forearm_link"),
             node_name="forearm_link",
+            geom_name="forearm_link",
             parent_node_name="joint_elbow",
         )
 
@@ -427,43 +493,99 @@ def build_and_export_arm_assembly(
         )
         scene.graph.update(frame_to="joint_wrist", frame_from="joint_elbow", matrix=t_j3)
         scene.add_geometry(
-            _part_to_trimesh(j_wrist_local, joint_rgba, 0.72, 0.30, "wrist_housing"),
+            _named_mesh(j_wrist_local, joint_rgba, 0.72, 0.30, "wrist_housing"),
             node_name="wrist_housing",
+            geom_name="wrist_housing",
             parent_node_name="joint_wrist",
         )
         scene.add_geometry(
-            _part_to_trimesh(wrist_local, link_rgba, 0.55, 0.32, "wrist_tube"),
+            _named_mesh(wrist_local, link_rgba, 0.55, 0.32, "wrist_tube"),
             node_name="wrist_tube",
+            geom_name="wrist_tube",
             parent_node_name="joint_wrist",
         )
         scene.add_geometry(
-            _part_to_trimesh(tcp_local, [242, 182, 58, 255], 0.70, 0.28, "tcp_flange"),
+            _named_mesh(tcp_local, [242, 182, 58, 255], 0.70, 0.28, "tcp_flange"),
             node_name="tcp_flange",
+            geom_name="tcp_flange",
             parent_node_name="joint_wrist",
         )
         scene.export(str(glb_path), file_type="glb")
+
+    # 6. Export ROS 2 ament_cmake description package under out_dir/ros2_pkg/
+    urdf_path = out_dir / "arm_assembly.urdf"
+    if not (urdf_path.exists() and urdf_path.stat().st_size > 0):
+        export_arm_urdf(req, [], urdf_path)
+    ros2_files = export_ros2_package_files(
+        family_id="arm_assembly",
+        preset_id=req.preset,
+        urdf_path=urdf_path,
+        stl_filename=stl_path.name,
+        output_dir=out_dir,
+    )
+
+    # 7. Run Goldfish Pre-Print DFM Audit on printable parts & placed assembly solids
+    wrist_tube_print, tcp_flange_print = _build_wrist_and_tcp(
+        (0.0, 0.0, 0.0),
+        req.wrist_mm,
+        90.0,  # upright along +Z so flat bottom sits on print bed (0% overhangs)
+        scale,
+        x_start_mm=0.0,
+        flange_gap_mm=gap,
+    )
+    printable_parts: dict[str, Part | Compound] = {
+        "base_pedestal": base_part,
+        "upper_arm_link": upper_raw,
+        "forearm_link": forearm_raw,
+        "wrist_tube": wrist_tube_print,
+        "tcp_flange": tcp_flange_print,
+    }
+    placed_meshes: dict[str, trimesh.Trimesh] = {
+        "base_pedestal": _named_mesh(base_part, [74, 88, 108, 255], 0.65, 0.35, "base_pedestal"),
+        "shoulder_housing": _named_mesh(j_shoulder, joint_rgba, 0.72, 0.30, "shoulder_housing"),
+        "upper_arm_link": _named_mesh(upper_part, link_rgba, 0.55, 0.32, "upper_arm_link"),
+        "elbow_housing": _named_mesh(j_elbow, joint_rgba, 0.72, 0.30, "elbow_housing"),
+        "forearm_link": _named_mesh(forearm_part, link_rgba, 0.55, 0.32, "forearm_link"),
+        "wrist_housing": _named_mesh(j_wrist, joint_rgba, 0.72, 0.30, "wrist_housing"),
+        "wrist_tube": _named_mesh(wrist_tube, link_rgba, 0.55, 0.32, "wrist_tube"),
+        "tcp_flange": _named_mesh(tcp_flange, [242, 182, 58, 255], 0.70, 0.28, "tcp_flange"),
+    }
+    printer_profile = {
+        "name": req.printer_id or "Bambu Lab X1-Carbon",
+        "bed_x_mm": 256.0,
+        "bed_y_mm": 256.0,
+        "bed_z_mm": 256.0,
+    }
+    dfm_audit = audit_assembly_dfm(
+        printable_parts=printable_parts,
+        placed_meshes=placed_meshes,
+        printer_profile=printer_profile,
+        bom_part_names=list(printable_parts.keys()),
+    )
 
     return {
         "segment_volumes_mm3": segment_volumes_mm3,
         "step_path": step_path,
         "stl_path": stl_path,
         "glb_path": glb_path,
+        "ros2_pkg_files": [str(p) for p in ros2_files],
+        "dfm_audit": dfm_audit,
+        "design_quality_score": compute_design_quality_score(dfm_audit),
         "design_hash": design_hash,
     }
 
 
-def export_arm_urdf(
+def _build_arm_joint_chain_specs(
     req: ArmAssemblyRequest,
     joints: list[JointTorqueSummary],
-    output_path: Path,
-) -> Path:
-    """Export a valid ROS 2 / Gazebo URDF XML file for the articulated robotic arm."""
+) -> list[dict[str, Any]]:
+    """Build the 4..6 DOF kinematic joint chain specs (J1..J6) for URDF & MuJoCo export."""
     l_base = req.base_height_mm / 1000.0
     l_upper = req.upper_arm_mm / 1000.0
     l_fore = req.forearm_mm / 1000.0
     l_wrist = req.wrist_mm / 1000.0
+    dof = max(4, min(6, int(getattr(req, "dof", 6))))
 
-    # Extract segment masses (kg) and joint efforts (N·m) from JointTorqueSummary
     j_map = {j.joint_id.upper(): j for j in joints}
     j1 = j_map.get("J1") or (joints[0] if joints else None)
     j2 = j_map.get("J2") or (joints[1] if len(joints) > 1 else j1)
@@ -473,9 +595,139 @@ def export_arm_urdf(
     m_fore = max(0.04, (j2.segment_mass_g if j2 else 180.0) / 1000.0)
     m_wrist = max(0.03, (j3.segment_mass_g if j3 else 100.0) / 1000.0)
 
-    eff1 = max(5.0, round((j1.dynamic_torque_nm if j1 else 15.0) * 1.5, 2))
-    eff2 = max(3.0, round((j2.dynamic_torque_nm if j2 else 8.0) * 1.5, 2))
-    eff3 = max(1.5, round((j3.dynamic_torque_nm if j3 else 3.0) * 1.5, 2))
+    eff_base = max(6.0, round((j1.dynamic_torque_nm if j1 else 15.0) * 1.5, 2))
+    eff_sh = max(5.0, round((j1.dynamic_torque_nm if j1 else 15.0) * 1.5, 2))
+    eff_el = max(3.0, round((j2.dynamic_torque_nm if j2 else 8.0) * 1.5, 2))
+    eff_wr = max(1.5, round((j3.dynamic_torque_nm if j3 else 3.0) * 1.5, 2))
+
+    # Split wrist length across wrist roll / pitch / tool roll links when dof >= 5
+    l_w1 = l_wrist if dof == 4 else (l_wrist * 0.5 if dof == 5 else l_wrist * 0.45)
+    l_w2 = l_wrist * 0.5 if dof == 5 else l_wrist * 0.40
+    l_w3 = max(0.012, l_wrist - l_w1 - l_w2)
+
+    chain: list[dict[str, Any]] = [
+        {
+            "joint": "joint_1_base_yaw",
+            "parent": "base_link",
+            "child": "shoulder_turret_link",
+            "origin": (0.0, 0.0, l_base),
+            "axis": (0, 0, 1),
+            "limit": (-3.1416, 3.1416),
+            "effort": eff_base,
+            "velocity": 3.14,
+            "damping": 0.45,
+            "mass": 0.22,
+            "size": (0.048, 0.048, 0.048),
+            "length": 0.0,
+            "radius": 0.026,
+            "rgba": "0.18 0.22 0.28 1",
+            "mat": "roboforge_dark",
+        },
+        {
+            "joint": "joint_2_shoulder_pitch",
+            "parent": "shoulder_turret_link",
+            "child": "upper_arm_link",
+            "origin": (0.0, 0.0, 0.0),
+            "axis": (0, -1, 0),
+            "limit": (-1.0472, 1.5708),
+            "effort": eff_sh,
+            "velocity": 3.14,
+            "damping": 0.40,
+            "mass": m_upper,
+            "size": (l_upper, 0.026, 0.042),
+            "length": l_upper,
+            "radius": 0.018,
+            "rgba": "0.24 0.72 0.80 1",
+            "mat": "roboforge_link",
+        },
+        {
+            "joint": "joint_3_elbow_pitch",
+            "parent": "upper_arm_link",
+            "child": "forearm_link",
+            "origin": (l_upper, 0.0, 0.0),
+            "axis": (0, -1, 0),
+            "limit": (-2.2689, 2.2689),
+            "effort": eff_el,
+            "velocity": 4.0,
+            "damping": 0.30,
+            "mass": m_fore,
+            "size": (l_fore, 0.022, 0.032),
+            "length": l_fore,
+            "radius": 0.014,
+            "rgba": "0.24 0.72 0.80 1",
+            "mat": "roboforge_link",
+        },
+        {
+            "joint": "joint_4_wrist_roll",
+            "parent": "forearm_link",
+            "child": "wrist_roll_link",
+            "origin": (l_fore, 0.0, 0.0),
+            "axis": (1, 0, 0),
+            "limit": (-3.1416, 3.1416),
+            "effort": eff_wr,
+            "velocity": 5.0,
+            "damping": 0.18,
+            "mass": max(0.03, m_wrist * (1.0 if dof == 4 else 0.45)),
+            "size": (l_w1, 0.024, 0.024),
+            "length": l_w1,
+            "radius": 0.013,
+            "rgba": "0.24 0.72 0.80 1",
+            "mat": "roboforge_link",
+        },
+    ]
+    if dof >= 5:
+        chain.append(
+            {
+                "joint": "joint_5_wrist_pitch",
+                "parent": "wrist_roll_link",
+                "child": "wrist_pitch_link",
+                "origin": (l_w1, 0.0, 0.0),
+                "axis": (0, -1, 0),
+                "limit": (-1.5708, 1.5708),
+                "effort": max(1.2, round(eff_wr * 0.85, 2)),
+                "velocity": 5.5,
+                "damping": 0.15,
+                "mass": max(0.03, m_wrist * (0.55 if dof == 5 else 0.35)),
+                "size": (l_w2, 0.020, 0.020),
+                "length": l_w2,
+                "radius": 0.012,
+                "rgba": "0.95 0.71 0.23 1",
+                "mat": "roboforge_amber",
+            }
+        )
+    if dof >= 6:
+        chain.append(
+            {
+                "joint": "joint_6_tool_roll",
+                "parent": "wrist_pitch_link",
+                "child": "tool_flange_link",
+                "origin": (l_w2, 0.0, 0.0),
+                "axis": (1, 0, 0),
+                "limit": (-3.1416, 3.1416),
+                "effort": max(1.0, round(eff_wr * 0.70, 2)),
+                "velocity": 6.28,
+                "damping": 0.12,
+                "mass": max(0.03, m_wrist * 0.25),
+                "size": (l_w3, 0.032, 0.032),
+                "length": l_w3,
+                "radius": 0.015,
+                "rgba": "0.95 0.71 0.23 1",
+                "mat": "roboforge_amber",
+            }
+        )
+    return chain
+
+
+def export_arm_urdf(
+    req: ArmAssemblyRequest,
+    joints: list[JointTorqueSummary],
+    output_path: Path,
+) -> Path:
+    """Export a valid ROS 2 / Gazebo URDF XML file for the full 4-6 DOF articulated robotic arm."""
+    import shutil
+
+    l_base = req.base_height_mm / 1000.0
+    chain = _build_arm_joint_chain_specs(req, joints)
 
     def _box_inertia(m: float, lx: float, ly: float, lz: float) -> str:
         ixx = max(1e-5, m * (ly * ly + lz * lz) / 12.0)
@@ -483,121 +735,83 @@ def export_arm_urdf(
         izz = max(1e-5, m * (lx * lx + ly * ly) / 12.0)
         return f'ixx="{ixx:.6f}" ixy="0" ixz="0" iyy="{iyy:.6f}" iyz="0" izz="{izz:.6f}"'
 
-    urdf_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<robot name="roboforge_{saxutils.escape(req.preset)}">
-  <material name="roboforge_link">
-    <color rgba="0.24 0.72 0.80 1.0" />
-  </material>
-  <material name="roboforge_dark">
-    <color rgba="0.18 0.22 0.28 1.0" />
-  </material>
-  <material name="roboforge_amber">
-    <color rgba="0.95 0.71 0.23 1.0" />
-  </material>
+    blocks: list[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<robot name="roboforge_{saxutils.escape(req.preset)}">',
+        '  <material name="roboforge_link"><color rgba="0.24 0.72 0.80 1.0" /></material>',
+        '  <material name="roboforge_dark"><color rgba="0.18 0.22 0.28 1.0" /></material>',
+        '  <material name="roboforge_amber"><color rgba="0.95 0.71 0.23 1.0" /></material>',
+        '  <link name="base_link">',
+        '    <inertial>',
+        f'      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />',
+        '      <mass value="0.6500" />',
+        f'      <inertia {_box_inertia(0.65, 0.08, 0.08, l_base)} />',
+        '    </inertial>',
+        '    <visual>',
+        f'      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />',
+        f'      <geometry><cylinder radius="0.035" length="{l_base:.4f}" /></geometry>',
+        '      <material name="roboforge_dark" />',
+        '    </visual>',
+        '    <collision>',
+        f'      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />',
+        f'      <geometry><cylinder radius="0.035" length="{l_base:.4f}" /></geometry>',
+        '    </collision>',
+        '  </link>',
+    ]
 
-  <link name="base_link">
-    <inertial>
-      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />
-      <mass value="0.6500" />
-      <inertia {_box_inertia(0.65, 0.08, 0.08, l_base)} />
-    </inertial>
-    <visual>
-      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />
-      <geometry><cylinder radius="0.035" length="{l_base:.4f}" /></geometry>
-      <material name="roboforge_dark" />
-    </visual>
-    <collision>
-      <origin xyz="0 0 {l_base / 2.0:.4f}" rpy="0 0 0" />
-      <geometry><cylinder radius="0.035" length="{l_base:.4f}" /></geometry>
-    </collision>
-  </link>
+    for item in chain:
+        ox, oy, oz = item["origin"]
+        ax, ay, az = item["axis"]
+        lo, hi = item["limit"]
+        sx, sy, sz = item["size"]
+        cx = item["length"] / 2.0
+        blocks.extend(
+            [
+                f'  <joint name="{item["joint"]}" type="revolute">',
+                f'    <parent link="{item["parent"]}" />',
+                f'    <child link="{item["child"]}" />',
+                f'    <origin xyz="{ox:.4f} {oy:.4f} {oz:.4f}" rpy="0 0 0" />',
+                f'    <axis xyz="{ax} {ay} {az}" />',
+                f'    <limit lower="{lo:.4f}" upper="{hi:.4f}" effort="{item["effort"]}" velocity="{item["velocity"]}" />',
+                '  </joint>',
+                f'  <link name="{item["child"]}">',
+                '    <inertial>',
+                f'      <origin xyz="{cx:.4f} 0 0" rpy="0 0 0" />',
+                f'      <mass value="{item["mass"]:.4f}" />',
+                f'      <inertia {_box_inertia(item["mass"], sx, sy, sz)} />',
+                '    </inertial>',
+                '    <visual>',
+                f'      <origin xyz="{cx:.4f} 0 0" rpy="0 0 0" />',
+                f'      <geometry><box size="{sx:.4f} {sy:.4f} {sz:.4f}" /></geometry>',
+                f'      <material name="{item["mat"]}" />',
+                '    </visual>',
+                '    <collision>',
+                f'      <origin xyz="{cx:.4f} 0 0" rpy="0 0 0" />',
+                f'      <geometry><box size="{sx:.4f} {sy:.4f} {sz:.4f}" /></geometry>',
+                '    </collision>',
+                '  </link>',
+            ]
+        )
 
-  <joint name="joint_1_shoulder" type="revolute">
-    <parent link="base_link" />
-    <child link="upper_arm_link" />
-    <origin xyz="0 0 {l_base:.4f}" rpy="0 0 0" />
-    <axis xyz="0 -1 0" />
-    <limit lower="-1.0472" upper="1.5708" effort="{eff1}" velocity="3.14" />
-  </joint>
+    last = chain[-1]
+    blocks.extend(
+        [
+            '  <joint name="tcp_fixed_joint" type="fixed">',
+            f'    <parent link="{last["child"]}" />',
+            '    <child link="tcp_flange" />',
+            f'    <origin xyz="{last["length"]:.4f} 0 0" rpy="0 0 0" />',
+            '  </joint>',
+            '  <link name="tcp_flange" />',
+            '</robot>',
+            '',
+        ]
+    )
 
-  <link name="upper_arm_link">
-    <inertial>
-      <origin xyz="{l_upper / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <mass value="{m_upper:.4f}" />
-      <inertia {_box_inertia(m_upper, l_upper, 0.028, 0.044)} />
-    </inertial>
-    <visual>
-      <origin xyz="{l_upper / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <geometry><box size="{l_upper:.4f} 0.026 0.042" /></geometry>
-      <material name="roboforge_link" />
-    </visual>
-    <collision>
-      <origin xyz="{l_upper / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <geometry><box size="{l_upper:.4f} 0.026 0.042" /></geometry>
-    </collision>
-  </link>
-
-  <joint name="joint_2_elbow" type="revolute">
-    <parent link="upper_arm_link" />
-    <child link="forearm_link" />
-    <origin xyz="{l_upper:.4f} 0 0" rpy="0 0 0" />
-    <axis xyz="0 -1 0" />
-    <limit lower="-2.2689" upper="2.2689" effort="{eff2}" velocity="4.0" />
-  </joint>
-
-  <link name="forearm_link">
-    <inertial>
-      <origin xyz="{l_fore / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <mass value="{m_fore:.4f}" />
-      <inertia {_box_inertia(m_fore, l_fore, 0.022, 0.032)} />
-    </inertial>
-    <visual>
-      <origin xyz="{l_fore / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <geometry><box size="{l_fore:.4f} 0.022 0.032" /></geometry>
-      <material name="roboforge_link" />
-    </visual>
-    <collision>
-      <origin xyz="{l_fore / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <geometry><box size="{l_fore:.4f} 0.022 0.032" /></geometry>
-    </collision>
-  </link>
-
-  <joint name="joint_3_wrist" type="revolute">
-    <parent link="forearm_link" />
-    <child link="wrist_link" />
-    <origin xyz="{l_fore:.4f} 0 0" rpy="0 0 0" />
-    <axis xyz="0 -1 0" />
-    <limit lower="-1.5708" upper="1.5708" effort="{eff3}" velocity="5.0" />
-  </joint>
-
-  <link name="wrist_link">
-    <inertial>
-      <origin xyz="{l_wrist / 2.0:.4f} 0 0" rpy="0 0 0" />
-      <mass value="{m_wrist:.4f}" />
-      <inertia {_box_inertia(m_wrist, l_wrist, 0.020, 0.020)} />
-    </inertial>
-    <visual>
-      <origin xyz="{l_wrist / 2.0:.4f} 0 0" rpy="0 1.5708 0" />
-      <geometry><cylinder radius="0.015" length="{l_wrist:.4f}" /></geometry>
-      <material name="roboforge_amber" />
-    </visual>
-    <collision>
-      <origin xyz="{l_wrist / 2.0:.4f} 0 0" rpy="0 1.5708 0" />
-      <geometry><cylinder radius="0.015" length="{l_wrist:.4f}" /></geometry>
-    </collision>
-  </link>
-
-  <joint name="tcp_fixed_joint" type="fixed">
-    <parent link="wrist_link" />
-    <child link="tcp_flange" />
-    <origin xyz="{l_wrist:.4f} 0 0" rpy="0 0 0" />
-  </joint>
-
-  <link name="tcp_flange" />
-</robot>
-"""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(urdf_xml, encoding="utf-8")
+    output_path.write_text("\n".join(blocks), encoding="utf-8")
+    ros2_urdf_dir = output_path.parent / "ros2_pkg" / "urdf"
+    if ros2_urdf_dir.exists():
+        shutil.copy2(output_path, ros2_urdf_dir / output_path.name)
     return output_path
 
 
@@ -606,64 +820,71 @@ def export_arm_mujoco(
     joints: list[JointTorqueSummary],
     output_path: Path,
 ) -> Path:
-    """Export a valid MuJoCo MJCF XML model for the articulated robotic arm."""
+    """Export a valid MuJoCo MJCF XML model for the full 4-6 DOF articulated robotic arm."""
     l_base = req.base_height_mm / 1000.0
-    l_upper = req.upper_arm_mm / 1000.0
-    l_fore = req.forearm_mm / 1000.0
-    l_wrist = req.wrist_mm / 1000.0
+    chain = _build_arm_joint_chain_specs(req, joints)
 
-    j_map = {j.joint_id.upper(): j for j in joints}
-    j1 = j_map.get("J1") or (joints[0] if joints else None)
-    j2 = j_map.get("J2") or (joints[1] if len(joints) > 1 else j1)
-    j3 = j_map.get("J3") or (joints[2] if len(joints) > 2 else j2)
+    lines: list[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<mujoco model="roboforge_{saxutils.escape(req.preset)}">',
+        '  <compiler angle="radian" coordinate="local" />',
+        '  <option timestep="0.002" gravity="0 0 -9.81" />',
+        '  <worldbody>',
+        '    <light pos="0.5 -0.8 1.5" dir="-0.2 0.4 -1" diffuse="0.9 0.9 0.9" />',
+        '    <geom name="floor" type="plane" size="1 1 0.1" rgba="0.12 0.14 0.18 1" />',
+        '    <body name="base_link" pos="0 0 0">',
+        f'      <geom name="base_geom" type="cylinder" pos="0 0 {l_base / 2.0:.4f}" size="0.035 {l_base / 2.0:.4f}" rgba="0.28 0.34 0.42 1" mass="0.65" />',
+    ]
 
-    m_upper = max(0.05, (j1.segment_mass_g if j1 else 250.0) / 1000.0)
-    m_fore = max(0.04, (j2.segment_mass_g if j2 else 180.0) / 1000.0)
-    m_wrist = max(0.03, (j3.segment_mass_g if j3 else 100.0) / 1000.0)
+    indent = "      "
+    for item in chain:
+        ox, oy, oz = item["origin"]
+        ax, ay, az = item["axis"]
+        lo, hi = item["limit"]
+        length = item["length"]
+        lines.append(f'{indent}<body name="{item["child"]}" pos="{ox:.4f} {oy:.4f} {oz:.4f}">')
+        lines.append(
+            f'{indent}  <joint name="{item["joint"]}" type="hinge" axis="{ax} {ay} {az}" '
+            f'limited="true" range="{lo:.4f} {hi:.4f}" damping="{item["damping"]:.2f}" />'
+        )
+        if length > 1e-4:
+            lines.append(
+                f'{indent}  <geom name="{item["child"]}_geom" type="capsule" '
+                f'fromto="0 0 0 {length:.4f} 0 0" size="{item["radius"]:.4f}" '
+                f'rgba="{item["rgba"]}" mass="{item["mass"]:.4f}" />'
+            )
+        else:
+            lines.append(
+                f'{indent}  <geom name="{item["child"]}_geom" type="sphere" '
+                f'pos="0 0 0" size="{item["radius"]:.4f}" '
+                f'rgba="{item["rgba"]}" mass="{item["mass"]:.4f}" />'
+            )
+        indent += "  "
 
-    eff1 = max(5.0, round((j1.dynamic_torque_nm if j1 else 15.0) * 1.5, 2))
-    eff2 = max(3.0, round((j2.dynamic_torque_nm if j2 else 8.0) * 1.5, 2))
-    eff3 = max(1.5, round((j3.dynamic_torque_nm if j3 else 3.0) * 1.5, 2))
+    last_len = chain[-1]["length"]
+    lines.append(f'{indent}<site name="tcp_site" pos="{last_len:.4f} 0 0" size="0.008" rgba="1 0.3 0.2 1" />')
 
-    mjcf_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<mujoco model="roboforge_{saxutils.escape(req.preset)}">
-  <compiler angle="radian" coordinate="local" />
-  <option timestep="0.002" gravity="0 0 -9.81" />
+    for _ in chain:
+        indent = indent[:-2]
+        lines.append(f"{indent}</body>")
 
-  <worldbody>
-    <light pos="0.5 -0.8 1.5" dir="-0.2 0.4 -1" diffuse="0.9 0.9 0.9" />
-    <geom name="floor" type="plane" size="1 1 0.1" rgba="0.12 0.14 0.18 1" />
+    lines.extend(
+        [
+            '    </body>',
+            '  </worldbody>',
+            '  <actuator>',
+        ]
+    )
+    for item in chain:
+        eff = item["effort"]
+        lines.append(
+            f'    <motor name="act_{item["joint"]}" joint="{item["joint"]}" '
+            f'gear="1" ctrllimited="true" ctrlrange="-{eff} {eff}" />'
+        )
+    lines.extend(['  </actuator>', '</mujoco>', ''])
 
-    <body name="base_link" pos="0 0 0">
-      <geom name="base_geom" type="cylinder" pos="0 0 {l_base / 2.0:.4f}" size="0.035 {l_base / 2.0:.4f}" rgba="0.28 0.34 0.42 1" mass="0.65" />
-
-      <body name="upper_arm" pos="0 0 {l_base:.4f}">
-        <joint name="j1_shoulder" type="hinge" axis="0 -1 0" range="-1.0472 1.5708" damping="0.4" />
-        <geom name="upper_arm_geom" type="capsule" fromto="0 0 0 {l_upper:.4f} 0 0" size="0.018" rgba="0.24 0.72 0.80 1" mass="{m_upper:.4f}" />
-
-        <body name="forearm" pos="{l_upper:.4f} 0 0">
-          <joint name="j2_elbow" type="hinge" axis="0 -1 0" range="-2.2689 2.2689" damping="0.3" />
-          <geom name="forearm_geom" type="capsule" fromto="0 0 0 {l_fore:.4f} 0 0" size="0.014" rgba="0.24 0.72 0.80 1" mass="{m_fore:.4f}" />
-
-          <body name="wrist" pos="{l_fore:.4f} 0 0">
-            <joint name="j3_wrist" type="hinge" axis="0 -1 0" range="-1.5708 1.5708" damping="0.15" />
-            <geom name="wrist_geom" type="capsule" fromto="0 0 0 {l_wrist:.4f} 0 0" size="0.012" rgba="0.95 0.71 0.23 1" mass="{m_wrist:.4f}" />
-            <site name="tcp_site" pos="{l_wrist:.4f} 0 0" size="0.008" rgba="1 0.3 0.2 1" />
-          </body>
-        </body>
-      </body>
-    </body>
-  </worldbody>
-
-  <actuator>
-    <motor name="act_shoulder" joint="j1_shoulder" gear="1" ctrllimited="true" ctrlrange="-{eff1} {eff1}" />
-    <motor name="act_elbow" joint="j2_elbow" gear="1" ctrllimited="true" ctrlrange="-{eff2} {eff2}" />
-    <motor name="act_wrist" joint="j3_wrist" gear="1" ctrllimited="true" ctrlrange="-{eff3} {eff3}" />
-  </actuator>
-</mujoco>
-"""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(mjcf_xml, encoding="utf-8")
+    output_path.write_text("\n".join(lines), encoding="utf-8")
     return output_path
 
 

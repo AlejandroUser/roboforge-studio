@@ -31,14 +31,16 @@ FPV_PRESETS: dict[str, dict[str, Any]] = {
     "cinewhoop_3in": {
         "id": "cinewhoop_3in",
         "name": 'Cinewhoop 3" Ductless (20×20)',
-        "subtitle": "Compacto 148 mm · Motores 1404 · Hélices 3028×4 BEMT · 4S 850 mAh",
+        "subtitle": "Compacto 148 mm · Motores 1404 · Hélices 3028×4 BEMT raíz reforzada · 4S 850 mAh",
         "defaults": {
             "prop_inch": 3.0,
             "prop_pitch_inch": 2.8,
             "prop_blades": 4,
-            "prop_rpm": 25000.0,
+            "prop_rpm": 21500.0,
             "prop_airfoil": "clark_y",
             "prop_style": "conventional",
+            "prop_chord_scale": 1.35,
+            "prop_hub_diam_mm": 16.0,
             "wheelbase_mm": 148.0,
             "stack_mm": 20.0,
             "motor_pcd_mm": 12.0,
@@ -136,6 +138,8 @@ class FpvDronePlugin(ProjectFamilyPlugin):
         prop_rpm = float(cfg.get("prop_rpm", 22500.0))
         prop_airfoil = str(cfg.get("prop_airfoil", "naca4412"))
         prop_style = str(cfg.get("prop_style", "conventional"))
+        prop_chord_scale = max(0.7, min(1.5, float(cfg.get("prop_chord_scale", 1.0))))
+        prop_hub_diam_mm = max(10.0, min(26.0, float(cfg.get("prop_hub_diam_mm", 13.0))))
         wheelbase = max(120.0, min(300.0, float(cfg.get("wheelbase_mm", 215.0))))
         stack_mm = float(cfg.get("stack_mm", 30.5))
         motor_pcd = float(cfg.get("motor_pcd_mm", 16.0))
@@ -257,6 +261,8 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             prop_style=prop_style,
             direction="ccw",
             shaft_diam_mm=5.26,
+            hub_diam_mm=prop_hub_diam_mm,
+            chord_scale=prop_chord_scale,
             fast_preview=True,
         )
         prop_cw_raw = generate_propeller_part(
@@ -267,6 +273,8 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             prop_style=prop_style,
             direction="cw",
             shaft_diam_mm=5.26,
+            hub_diam_mm=prop_hub_diam_mm,
+            chord_scale=prop_chord_scale,
             fast_preview=True,
         )
         prop_z = plate_t + 0.6 + motor_h + 4.8
@@ -298,6 +306,8 @@ class FpvDronePlugin(ProjectFamilyPlugin):
             rpm=prop_rpm,
             airfoil_id=prop_airfoil,
             prop_style=prop_style,
+            hub_radius_mm=prop_hub_diam_mm * 0.5,
+            chord_scale=prop_chord_scale,
             material_density_g_cm3=density,
             material_yield_z_mpa=yield_z,
         )

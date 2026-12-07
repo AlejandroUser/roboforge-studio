@@ -1573,10 +1573,18 @@ def run_vtol_aeroelastic_vlm_calculix(
         base_out,
         design_hash,
     )
-    stl_path = base_out / "part_wing_section_root_1.stl"
-    if not stl_path.exists():
-        stl_path = base_out / "part_wing_section_root.stl"
-    if not stl_path.exists():
+    stl_path = None
+    for candidate in (
+        "part_wing_root_right.stl",
+        "part_wing_root_left.stl",
+        "part_wing_section_root_1.stl",
+        "part_wing_section_root.stl",
+    ):
+        cand_path = base_out / candidate
+        if cand_path.exists():
+            stl_path = cand_path
+            break
+    if stl_path is None:
         raise FileNotFoundError(f"VTOL hollow wing root STL not found in {base_out}")
 
     auw_g = float(gen.metrics.get("auw_mass_g", 2300.0))
