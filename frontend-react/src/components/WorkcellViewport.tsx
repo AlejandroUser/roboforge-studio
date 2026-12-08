@@ -50,6 +50,46 @@ export interface WorkcellFrame {
 const ARM_COLORS = ["#0ea5e9", "#22c55e", "#f59e0b", "#a855f7"];
 const WORKPIECE_COLORS = ["#f97316", "#38bdf8", "#34d399", "#c084fc"];
 const WORKPIECE_EMISSIVES = ["#ea580c", "#0284c7", "#059669", "#9333ea"];
+const WORKCELL_CAD_EDGE_THRESHOLD_DEG = 28;
+
+function disposeWorkcellCadEdges(root: THREE.Object3D): void {
+  const mats = new Set<THREE.Material>();
+  root.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.userData?.cadEdges) return;
+    const edgeLines = obj.userData.cadEdges as THREE.LineSegments;
+    obj.remove(edgeLines);
+    edgeLines.geometry?.dispose?.();
+    if (Array.isArray(edgeLines.material)) {
+      edgeLines.material.forEach((m) => mats.add(m));
+    } else if (edgeLines.material) {
+      mats.add(edgeLines.material);
+    }
+    delete obj.userData.cadEdges;
+  });
+  mats.forEach((m) => m.dispose());
+}
+
+function applyWorkcellCadEdges(root: THREE.Object3D): void {
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: 0x18202c,
+    transparent: true,
+    opacity: 0.42,
+    depthTest: true,
+  });
+  let attached = 0;
+  root.traverse((obj: any) => {
+    if (!obj.isMesh || !obj.geometry || obj.userData?.skipCadEdges) return;
+    const edgeGeom = new THREE.EdgesGeometry(obj.geometry, WORKCELL_CAD_EDGE_THRESHOLD_DEG);
+    const lines = new THREE.LineSegments(edgeGeom, edgeMat);
+    lines.raycast = () => {};
+    obj.add(lines);
+    obj.userData.cadEdges = lines;
+    attached += 1;
+  });
+  if (attached === 0) {
+    edgeMat.dispose();
+  }
+}
 
 interface CadArmTemplates {
   pedestal: THREE.Object3D | null;
@@ -165,7 +205,7 @@ const ArticulatedArmRig: React.FC<{
   return (
     <group position={[px, py, pz]} rotation={[0, meta.yaw, 0]}>
       {/* Workspace reach overlap ring on floor */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} userData={{ skipCadEdges: true }}>
         <ringGeometry args={[Math.max(0.1, reach - 0.015), reach, 48]} />
         <meshBasicMaterial color={color} transparent opacity={0.28} side={THREE.DoubleSide} />
       </mesh>
@@ -296,7 +336,7 @@ const ArticulatedArmRig: React.FC<{
                       </group>
                     </>
                   )}
-                  <mesh position={[0, eeOffset, 0]}>
+                  <mesh position={[0, eeOffset, 0]} userData={{ skipCadEdges: true }}>
                     <sphereGeometry args={[0.008, 10, 10]} />
                     <meshBasicMaterial color="#facc15" />
                   </mesh>
@@ -342,8 +382,10 @@ const WorkcellSceneContent: React.FC<{
   playing: boolean;
   speed: number;
   minClearanceMm: number;
+  showCadEdges: boolean;
   onLiveStats?: (t: number, dMinMm: number) => void;
-}> = ({ armsMeta, frames, conveyor, armMeshUrl, playing, speed, minClearanceMm, onLiveStats }) => {
+}> = ({ armsMeta, frames, conveyor, armMeshUrl, playing, speed, minClearanceMm, showCadEdges, onLiveStats }) => {
+  const cadGroupRef = useRef<THREE.Group>(null);
   const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
   const graspStatesRef = useRef<number[]>(armsMeta.map(() => 0));
   const workpieceRefs = useRef<(THREE.Mesh | null)[]>([]);
@@ -391,6 +433,19 @@ const WorkcellSceneContent: React.FC<{
       active = false;
     };
   }, [armMeshUrl]);
+
+  // SOLIDWORKS-style Shaded With Edges (28 deg threshold) with clean GPU disposal
+  useEffect(() => {
+    const group = cadGroupRef.current;
+    if (!group) return;
+    disposeWorkcellCadEdges(group);
+    if (showCadEdges) {
+      applyWorkcellCadEdges(group);
+    }
+    return () => {
+      disposeWorkcellCadEdges(group);
+    };
+  }, [showCadEdges, cadTemplates, armsMeta, conveyor]);
 
   const duration = useMemo(() => {
     if (!frames.length) return 1.0;
@@ -521,6 +576,7 @@ const WorkcellSceneContent: React.FC<{
       />
       <ContactShadows position={[0, 0.002, 0]} opacity={0.45} scale={6 * convGeom.cellScale} blur={1.8} />
 
+      <group ref={cadGroupRef}>
       {/* Shared Industrial Conveyor Belt (exact MJCF position & dimensions) */}
       <mesh position={[convGeom.convX, convGeom.convZ, -convGeom.convY]} receiveShadow castShadow>
         <boxGeometry args={[convGeom.hx * 2, convGeom.hz * 2, convGeom.hy * 2]} />
@@ -544,6 +600,7 @@ const WorkcellSceneContent: React.FC<{
             -convGeom.convY,
           ]}
           receiveShadow
+          userData={{ skipCadEdges: true }}
         >
           <boxGeometry args={[stripeWidth, 0.0018, Math.max(0.08, convGeom.hy * 2 - 0.08)]} />
           <meshStandardMaterial color="#334155" metalness={0.35} roughness={0.65} />
@@ -601,6 +658,7 @@ const WorkcellSceneContent: React.FC<{
           cadTemplates={cadTemplates}
         />
       ))}
+      </group>
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
       {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03 * convGeom.cellScale} gapSize={0.02 * convGeom.cellScale} />}
@@ -623,6 +681,7 @@ export interface WorkcellViewportProps {
   playing: boolean;
   speed: number;
   minClearanceMm: number;
+  showCadEdges?: boolean;
   title: string;
   subtitle: string;
 }
@@ -635,6 +694,7 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
   playing,
   speed,
   minClearanceMm,
+  showCadEdges = true,
   title,
   subtitle,
 }) => {
@@ -660,6 +720,7 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
           playing={playing}
           speed={speed}
           minClearanceMm={minClearanceMm}
+          showCadEdges={showCadEdges}
           onLiveStats={(t, d) => {
             setLiveT(t);
             setLiveD(d);

@@ -747,8 +747,15 @@ export interface Simp3DLinkResponse {
   notes: string[];
 }
 
-// v26.2: Multi-Arm Workcell Deep Physics (Ruckig S-Curve + Stribeck Friction + 2-Node Thermal ODE 600s)
+// v26.2 / v27.0: Multi-Arm Workcell Deep Physics & RF-HD6 Multi-CAD Link Styles
 export type WorkcellTrajectoryProfile = "min_jerk" | "ruckig_scurve";
+export type WorkcellLinkStyle =
+  | "auto"
+  | "hollow_cobot"
+  | "organic_ibeam"
+  | "rounded_truss"
+  | "tapered_solid"
+  | "cnc_industrial";
 export type WorkcellThermalStatus = "OK" | "WARNING" | "DERATING" | "FAULT";
 
 export interface WorkcellThermalArmDetail {
@@ -802,7 +809,7 @@ export interface WorkcellSimResult {
   trajectory_profile?: WorkcellTrajectoryProfile;
   payload_kg?: number;
   base_spacing_m?: number;
-  link_style?: string;
+  link_style?: WorkcellLinkStyle | string;
   is_oem_plant?: boolean;
   oem_robot?: string;
   parts_per_hour: number;

@@ -1,10 +1,10 @@
-"""RoboForge Studio Pro v26.1 — Parametric build123d CAD Assembly Meshes for Workcell Arms.
+"""RoboForge Studio Pro v27.0 — Parametric build123d CAD Assembly Meshes for Workcell Arms.
 
 Generates cached, multi-node PBR `.glb` assemblies for 6-DOF robotic arms in the exact
 Three.js Y-up joint-local frames (in meters) used by `WorkcellViewport.tsx`, preserving
 0.000 mm Three.js <-> MuJoCo FK parity while replacing primitive blocks with real
-build123d links (`organic_ibeam`, `hollow_cobot`, `rounded_truss`, `tapered_solid`),
-actuator housings, ISO-9409 tool flanges, and domain-specific end-effectors.
+build123d links (`organic_ibeam`, `hollow_cobot`, `rounded_truss`, `tapered_solid`,
+`cnc_industrial`), actuator housings, ISO-9409 tool flanges, and domain-specific end-effectors.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from .hardware_parts import (
     build_vacuum_nozzle,
 )
 
-WORKCELL_MESH_CACHE_VERSION = "v26.1a"
+WORKCELL_MESH_CACHE_VERSION = "v27.0a"
 WORKCELL_MESH_DIR = EXPORTS_ROOT / "workcell_meshes"
 
 VALID_LINK_STYLES = {
@@ -47,7 +47,15 @@ VALID_LINK_STYLES = {
     "hollow_cobot",
     "rounded_truss",
     "tapered_solid",
+    "cnc_industrial",
 }
+
+# RF-HD6 SOLIDWORKS-inspired CNC Industrial PBR Palette
+_CNC_AL_RGBA = [184, 192, 200, 255]      # Satin CNC aluminum light-gray (#B8C0C8)
+_CNC_MOTOR_RGBA = [30, 34, 40, 255]      # Matte-black NEMA-23 servo motors (#1E2228)
+_CNC_BOLT_RGBA = [43, 48, 56, 255]       # Gunmetal SHCS bolts & pins (#2B3038)
+_CNC_CABLE_RGBA = [20, 22, 26, 255]      # Black external cable conduits (#14161A)
+_CNC_YELLOW_RGBA = [234, 179, 8, 255]    # Industrial yellow connector accents (#EAB308)
 
 # Domain -> (default_link_style, tool_kind, link_rgba, housing_rgba, tool_rgba)
 _DOMAIN_CAD_PRESETS: dict[str, dict[str, Any]] = {
@@ -597,6 +605,593 @@ def _build_tool_trimeshes(
     return mesh, None, None
 
 
+def _cnc_compound(shapes: list[Part | Compound]) -> Compound:
+    """Fast OCCT Compound aggregation without expensive multi-solid boolean unions."""
+    return Compound(children=shapes)
+
+
+def _cnc_mesh(
+    shape: Part | Compound,
+    rgba: list[int],
+    metallic: float,
+    roughness: float,
+    name: str,
+    *,
+    tolerance: float = 0.35,
+    angular_tolerance: float = 0.35,
+) -> trimesh.Trimesh:
+    """Tessellate a build123d shape (mm) to a meters-scaled PBR trimesh."""
+    return _part_to_meters_trimesh(
+        shape,
+        rgba=rgba,
+        metallic=metallic,
+        roughness=roughness,
+        name=name,
+        tolerance=tolerance,
+        angular_tolerance=angular_tolerance,
+    )
+
+
+def _add_cnc_group(
+    scene: trimesh.Scene,
+    parent_name: str,
+    parts: list[tuple[str, trimesh.Trimesh]],
+) -> None:
+    """Attach one or more material-separated sub-meshes under an exact kinematic parent node."""
+    scene.graph.update(
+        frame_from=scene.graph.base_frame,
+        frame_to=parent_name,
+        matrix=np.eye(4),
+    )
+    for suffix, mesh in parts:
+        if mesh is None or len(mesh.vertices) == 0:
+            continue
+        child_name = f"{parent_name}_{suffix}"
+        scene.add_geometry(
+            mesh,
+            node_name=child_name,
+            geom_name=child_name,
+            parent_node_name=parent_name,
+        )
+
+
+def _normalize_group_y(meshes: list[trimesh.Trimesh], target_y_m: float) -> None:
+    """Shift and scale Y of a mesh group jointly so its combined Y extent is exact [0, target_y_m]."""
+    valid = [m for m in meshes if len(m.vertices) > 0]
+    if not valid or target_y_m <= 1e-4:
+        return
+    y_min = min(float(m.vertices[:, 1].min()) for m in valid)
+    y_max = max(float(m.vertices[:, 1].max()) for m in valid)
+    span = max(1e-5, y_max - y_min)
+    sy = target_y_m / span
+    for m in valid:
+        m.vertices[:, 1] = (m.vertices[:, 1] - y_min) * sy
+
+
+def _cnc_bolt_ring_z(
+    cx: float,
+    cy: float,
+    cz: float,
+    pcd_r: float,
+    count: int,
+    bolt_r: float,
+    bolt_h: float,
+) -> list[Part]:
+    """Generate a radial ring of socket-head cap screws oriented along the local Z axis."""
+    bolts: list[Part] = []
+    for k in range(count):
+        ang = (2.0 * math.pi * k) / float(count)
+        bx = cx + pcd_r * math.cos(ang)
+        by = cy + pcd_r * math.sin(ang)
+        bolts.append(Location((bx, by, cz)) * Cylinder(radius=bolt_r, height=bolt_h))
+    return bolts
+
+
+def _build_cnc_pedestal_meshes(ped_mm: float, scale: float) -> list[tuple[str, trimesh.Trimesh]]:
+    """RF-HD6 Pedestal: chamfered square base plate + 4x M8 SHCS + 8-bolt slewing collar + rear NEMA-23 servo."""
+    h = max(70.0, ped_mm)
+    plate_h = max(14.0, min(24.0, h * 0.13))
+    collar_h = max(14.0, min(26.0, h * 0.14))
+    col_h = max(20.0, h - plate_h - collar_h)
+
+    plate_w = 176.0 * scale
+    chamfer_diag = plate_w * 0.88
+    # Chamfered square base plate (intersection of square + 45-deg rotated square in XY, built in Z-up then rotated to +Y)
+    sq_a = Box(plate_w, plate_w, plate_h)
+    sq_b = Location((0.0, 0.0, 0.0), (0.0, 0.0, 45.0)) * Box(chamfer_diag * 1.18, chamfer_diag * 1.18, plate_h)
+    try:
+        base_plate = Location((0.0, 0.0, plate_h * 0.5)) * (sq_a & sq_b)
+    except Exception:
+        base_plate = Location((0.0, 0.0, plate_h * 0.5)) * sq_a
+
+    # Tapered machined aluminum riser + top slewing collar
+    col_bot_r = 68.0 * scale
+    col_top_r = 58.0 * scale
+    collar_r = 66.0 * scale
+    riser = Location((0.0, 0.0, plate_h + col_h * 0.5)) * Cone(
+        bottom_radius=col_bot_r, top_radius=col_top_r, height=col_h
+    )
+    collar = Location((0.0, 0.0, h - collar_h * 0.5)) * Cylinder(radius=collar_r, height=collar_h)
+    # Gusset ribs bridging base plate to riser
+    gusset_h = min(col_h * 0.65, 36.0 * scale)
+    gussets = [
+        Location((0.0, 0.0, plate_h + gusset_h * 0.5), (0.0, 0.0, ang)) * Box(plate_w * 0.72, 9.0 * scale, gusset_h)
+        for ang in (0.0, 90.0)
+    ]
+    al_z = _cnc_compound([base_plate, riser, collar, *gussets])
+
+    # 4x corner M8 SHCS bolts on square base plate + radial 8-bolt slewing collar ring
+    bolt_shapes: list[Part] = []
+    corner_off = plate_w * 0.37
+    m8_r = 6.5 * scale
+    m8_h = 8.0 * scale
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            bolt_shapes.append(
+                Location((sx * corner_off, sy * corner_off, plate_h + m8_h * 0.45))
+                * Cylinder(radius=m8_r, height=m8_h)
+            )
+    bolt_shapes.extend(
+        _cnc_bolt_ring_z(
+            0.0,
+            0.0,
+            h - collar_h * 0.15,
+            pcd_r=collar_r - 9.0 * scale,
+            count=8,
+            bolt_r=3.8 * scale,
+            bolt_h=collar_h * 0.55,
+        )
+    )
+    bolts_z = _cnc_compound(bolt_shapes)
+
+    # Rear black NEMA-23 servo block mounted at -X + yellow connector accent
+    nema_w = 57.0 * scale
+    nema_len = 66.0 * scale
+    motor_z = max(plate_h + nema_w * 0.5 + 2.0, min(h - nema_w * 0.5 - 2.0, h * 0.54))
+    motor_x = -(col_top_r + nema_len * 0.42)
+    motor_body = Location((motor_x, 0.0, motor_z)) * Box(nema_len, nema_w, nema_w)
+    motor_cap = Location((motor_x - nema_len * 0.52, 0.0, motor_z), (0.0, 90.0, 0.0)) * Cylinder(
+        radius=nema_w * 0.42, height=10.0 * scale
+    )
+    motor_z_comp = _cnc_compound([motor_body, motor_cap])
+
+    yellow_conn = Location((motor_x - nema_len * 0.18, nema_w * 0.5 + 5.0 * scale, motor_z)) * Box(
+        16.0 * scale, 10.0 * scale, 16.0 * scale
+    )
+
+    rot_y = Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0))
+    m_al = _cnc_mesh(rot_y * al_z, _CNC_AL_RGBA, 0.72, 0.28, "ped_al")
+    m_bolts = _cnc_mesh(rot_y * bolts_z, _CNC_BOLT_RGBA, 0.82, 0.25, "ped_bolts")
+    m_motor = _cnc_mesh(rot_y * motor_z_comp, _CNC_MOTOR_RGBA, 0.35, 0.58, "ped_motor")
+    m_yellow = _cnc_mesh(rot_y * yellow_conn, _CNC_YELLOW_RGBA, 0.15, 0.40, "ped_conn")
+    _normalize_group_y([m_al, m_bolts, m_motor, m_yellow], ped_mm * 0.001)
+    return [("al", m_al), ("bolts", m_bolts), ("motor", m_motor), ("conn", m_yellow)]
+
+
+def _build_cnc_turret_meshes(base_mm: float, scale: float) -> list[tuple[str, trimesh.Trimesh]]:
+    """RF-HD6 J0 Turret: twin-ear CNC clevis shoulder + side NEMA-23 motor blocks + yellow boots + bolted bearing caps."""
+    h = max(48.0, base_mm)
+    drum_r = 56.0 * scale
+    drum_h = max(16.0, h * 0.44)
+    drum = Location((0.0, 0.0, drum_h * 0.5)) * Cylinder(radius=drum_r, height=drum_h)
+
+    # Twin-ear clevis cheeks rising along +Z (which rotates to +Y)
+    ear_h = max(20.0, h - drum_h * 0.65)
+    ear_w = 54.0 * scale
+    ear_t = 15.0 * scale
+    ear_off = 32.0 * scale
+    ear_z = drum_h * 0.65 + ear_h * 0.5
+    left_ear = Location((0.0, ear_off, ear_z)) * Box(ear_w, ear_t, ear_h)
+    right_ear = Location((0.0, -ear_off, ear_z)) * Box(ear_w, ear_t, ear_h)
+
+    # Circular bearing bosses & end-caps on outer faces of twin clevis ears
+    cap_r = min(ear_w * 0.46, ear_h * 0.46)
+    cap_z = min(h - cap_r * 0.55, ear_z + ear_h * 0.15)
+    cap_l = Location((0.0, ear_off + ear_t * 0.55, cap_z), (90.0, 0.0, 0.0)) * Cylinder(
+        radius=cap_r, height=8.0 * scale
+    )
+    cap_r_part = Location((0.0, -(ear_off + ear_t * 0.55), cap_z), (90.0, 0.0, 0.0)) * Cylinder(
+        radius=cap_r, height=8.0 * scale
+    )
+    al_z = _cnc_compound([drum, left_ear, right_ear, cap_l, cap_r_part])
+
+    # Radial 6-bolt rings on both bearing end-caps (oriented along local Y in Z-up frame)
+    bolt_shapes: list[Part] = []
+    pcd = cap_r * 0.72
+    for side in (-1.0, 1.0):
+        y_face = side * (ear_off + ear_t * 0.55 + 4.5 * scale)
+        for k in range(6):
+            ang = (2.0 * math.pi * k) / 6.0
+            bx = pcd * math.cos(ang)
+            bz = cap_z + pcd * math.sin(ang)
+            bolt_shapes.append(
+                Location((bx, y_face, bz), (90.0, 0.0, 0.0)) * Cylinder(radius=2.6 * scale, height=4.5 * scale)
+            )
+    bolts_z = _cnc_compound(bolt_shapes)
+
+    # Side-mounted black NEMA-23 motor blocks on +Y/-Y outer cheek + rear counterbalance block
+    m_w = min(46.0 * scale, h * 0.68)
+    m_len = 52.0 * scale
+    m_z = max(m_w * 0.5 + 2.0, min(h - m_w * 0.5 - 2.0, cap_z))
+    side_motor_l = Location((0.0, ear_off + ear_t * 0.5 + m_len * 0.52, m_z)) * Box(m_w, m_len, m_w)
+    rear_motor = Location((-drum_r * 0.72, 0.0, max(m_w * 0.5 + 2.0, drum_h * 0.6))) * Box(m_len * 0.85, m_w, m_w)
+    motors_z = _cnc_compound([side_motor_l, rear_motor])
+
+    # Yellow connector boots on motors
+    boot_1 = Location((m_w * 0.45, ear_off + ear_t * 0.5 + m_len * 0.85, m_z)) * Box(
+        11.0 * scale, 12.0 * scale, 13.0 * scale
+    )
+    boot_2 = Location((-drum_r * 0.72 - m_len * 0.35, m_w * 0.46, max(m_w * 0.5 + 2.0, drum_h * 0.6))) * Box(
+        12.0 * scale, 10.0 * scale, 13.0 * scale
+    )
+    yellow_z = _cnc_compound([boot_1, boot_2])
+
+    rot_y = Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0))
+    m_al = _cnc_mesh(rot_y * al_z, _CNC_AL_RGBA, 0.72, 0.28, "j0_al")
+    m_bolts = _cnc_mesh(rot_y * bolts_z, _CNC_BOLT_RGBA, 0.82, 0.25, "j0_bolts")
+    m_motor = _cnc_mesh(rot_y * motors_z, _CNC_MOTOR_RGBA, 0.35, 0.58, "j0_motor")
+    m_yellow = _cnc_mesh(rot_y * yellow_z, _CNC_YELLOW_RGBA, 0.15, 0.40, "j0_conn")
+    _normalize_group_y([m_al, m_bolts, m_motor, m_yellow], base_mm * 0.001)
+    return [("al", m_al), ("bolts", m_bolts), ("motor", m_motor), ("conn", m_yellow)]
+
+
+def _build_cnc_pocketed_link_meshes(
+    length_mm: float,
+    root_w: float,
+    tip_w: float,
+    thickness: float,
+    act_r: float,
+    act_len: float,
+    scale: float,
+    *,
+    is_forearm: bool,
+    tag: str,
+) -> tuple[list[tuple[str, trimesh.Trimesh]], trimesh.Trimesh]:
+    """RF-HD6 CNC-pocketed Upper Arm / Forearm with recessed side lightening pockets,
+    raised perimeter ribs, rear elbow motor overhang, and black external cable conduit + U-clamps.
+
+    Returns `(link_submeshes, accent_mesh)`.
+    """
+    L = max(100.0, length_mm)
+    avg_w = 0.5 * (root_w + tip_w)
+    beam_w = max(28.0, avg_w * 1.06)
+    beam_t = max(22.0, thickness * 1.08)
+
+    # 1. CNC billet beam spanning y = 0 .. L with recessed side lightening pockets on +Z and -Z
+    # Built in local Y-up frame directly: X=width, Y=length (0..L), Z=thickness
+    core_h = max(40.0, L - root_w * 0.55 - tip_w * 0.55)
+    core_y = root_w * 0.55 + core_h * 0.5
+    beam: Part = Location((0.0, core_y, 0.0)) * Box(beam_w, core_h, beam_t)
+
+    # Subtract 3 CNC side lightening pockets (leaving raised perimeter ribs + cross ribs)
+    n_pockets = 3 if core_h >= 120.0 else 2
+    rib_margin = max(6.5, beam_w * 0.18)
+    rib_cross = max(7.0, core_h * 0.065)
+    pocket_w = max(10.0, beam_w - 2.0 * rib_margin)
+    pocket_h = max(14.0, (core_h - (n_pockets + 1) * rib_cross) / float(n_pockets))
+    pocket_depth = max(4.5, beam_t * 0.34)
+
+    if pocket_w > 8.0 and pocket_h > 10.0:
+        for i in range(n_pockets):
+            py = (root_w * 0.55) + rib_cross * (i + 1) + pocket_h * (i + 0.5)
+            # +Z and -Z recessed pockets
+            p_pos = Location((0.0, py, beam_t * 0.5 - pocket_depth * 0.5 + 0.5)) * Box(
+                pocket_w, pocket_h, pocket_depth + 1.0
+            )
+            p_neg = Location((0.0, py, -(beam_t * 0.5 - pocket_depth * 0.5 + 0.5))) * Box(
+                pocket_w, pocket_h, pocket_depth + 1.0
+            )
+            try:
+                beam = beam - p_pos - p_neg
+            except Exception:
+                pass
+
+    # Root & tip cylindrical bosses + raised perimeter rail ribs along +/-X
+    root_boss = Location((0.0, root_w * 0.52, 0.0)) * Cylinder(radius=root_w * 0.52, height=beam_t * 1.12)
+    tip_boss = Location((0.0, L - tip_w * 0.52, 0.0)) * Cylinder(radius=tip_w * 0.52, height=beam_t * 1.08)
+    rib_f = Location((beam_w * 0.5 - 2.0, core_y, 0.0)) * Box(4.5 * scale, core_h * 0.96, beam_t * 1.10)
+    rib_r = Location((-(beam_w * 0.5 - 2.0), core_y, 0.0)) * Box(4.5 * scale, core_h * 0.96, beam_t * 1.10)
+
+    al_shapes: list[Part] = [beam, root_boss, tip_boss, rib_f, rib_r]
+
+    # 2. Black external cable conduit run along -X link spine + metallic U-clamps
+    conduit_r = max(4.2, 5.2 * scale)
+    conduit_x = -(beam_w * 0.5 + conduit_r * 1.25)
+    conduit_len = max(40.0, core_h * 0.92)
+    conduit_cyl = Location((conduit_x, core_y, 0.0), (90.0, 0.0, 0.0)) * Cylinder(
+        radius=conduit_r, height=conduit_len
+    )
+    # Curved entry/exit boots at conduit ends
+    boot_lo = Location((conduit_x + conduit_r * 0.4, core_y - conduit_len * 0.5, 0.0)) * Cylinder(
+        radius=conduit_r * 1.15, height=conduit_r * 2.0
+    )
+    boot_hi = Location((conduit_x + conduit_r * 0.4, core_y + conduit_len * 0.5, 0.0)) * Cylinder(
+        radius=conduit_r * 1.15, height=conduit_r * 2.0
+    )
+    cable_comp = _cnc_compound([conduit_cyl, boot_lo, boot_hi])
+
+    # Metallic U-clamps & gunmetal clamp bolts along spine
+    bolt_shapes: list[Part] = []
+    n_clamps = 3 if core_h >= 130.0 else 2
+    for c_i in range(n_clamps):
+        frac = (c_i + 1.0) / float(n_clamps + 1.0)
+        cy = (core_y - conduit_len * 0.5) + frac * conduit_len
+        clamp = Location((conduit_x + conduit_r * 0.35, cy, 0.0)) * Box(
+            conduit_r * 2.6, max(7.0, 8.0 * scale), conduit_r * 2.7
+        )
+        al_shapes.append(clamp)
+        for sz in (-1.0, 1.0):
+            bolt_shapes.append(
+                Location((conduit_x + conduit_r * 1.1, cy, sz * (conduit_r * 1.35 + 1.5)))
+                * Cylinder(radius=2.2 * scale, height=4.0 * scale)
+            )
+
+    # Radial bolt rings on root and tip bearing hubs
+    bolt_shapes.extend(
+        _cnc_bolt_ring_z(
+            0.0, root_w * 0.52, beam_t * 0.58, pcd_r=root_w * 0.38, count=6, bolt_r=2.3 * scale, bolt_h=4.0 * scale
+        )
+    )
+    bolt_shapes.extend(
+        _cnc_bolt_ring_z(
+            0.0, root_w * 0.52, -beam_t * 0.58, pcd_r=root_w * 0.38, count=6, bolt_r=2.3 * scale, bolt_h=4.0 * scale
+        )
+    )
+    bolt_shapes.extend(
+        _cnc_bolt_ring_z(
+            0.0, L - tip_w * 0.52, beam_t * 0.56, pcd_r=tip_w * 0.36, count=6, bolt_r=2.0 * scale, bolt_h=3.6 * scale
+        )
+    )
+
+    # 3. Rear elbow motor overhang (matte-black NEMA-23 with yellow connector boot)
+    motor_shapes: list[Part] = []
+    yellow_shapes: list[Part] = []
+    m_size = max(34.0, (44.0 if is_forearm else 48.0) * scale)
+    m_len = max(38.0, (48.0 if is_forearm else 54.0) * scale)
+    if is_forearm:
+        # Forearm rear elbow overhang sits near root (y ~ root_w*0.55, protruding -X)
+        my = max(m_size * 0.5 + 2.0, root_w * 0.6)
+        mx = -(beam_w * 0.5 + m_len * 0.48)
+        motor_shapes.append(Location((mx, my, 0.0)) * Box(m_len, m_size, m_size))
+        yellow_shapes.append(
+            Location((mx - m_len * 0.15, my, m_size * 0.5 + 4.5 * scale)) * Box(12.0 * scale, 12.0 * scale, 9.0 * scale)
+        )
+    else:
+        # Upper arm elbow-drive motor block mounted on +Z side near tip (kept inside [0, L])
+        my = min(L - m_size * 0.5 - 2.0, L - tip_w * 0.65)
+        mz = beam_t * 0.5 + m_len * 0.44
+        motor_shapes.append(Location((0.0, my, mz)) * Box(m_size, m_size, m_len))
+        yellow_shapes.append(
+            Location((-m_size * 0.5 - 4.0 * scale, my, mz + m_len * 0.2)) * Box(8.0 * scale, 12.0 * scale, 12.0 * scale)
+        )
+
+    m_al = _cnc_mesh(_cnc_compound(al_shapes), _CNC_AL_RGBA, 0.72, 0.28, f"{tag}_al")
+    m_bolts = _cnc_mesh(_cnc_compound(bolt_shapes), _CNC_BOLT_RGBA, 0.82, 0.25, f"{tag}_bolts")
+    m_cable = _cnc_mesh(cable_comp, _CNC_CABLE_RGBA, 0.18, 0.68, f"{tag}_cable")
+    m_motor = _cnc_mesh(_cnc_compound(motor_shapes), _CNC_MOTOR_RGBA, 0.35, 0.58, f"{tag}_motor")
+    m_yellow = _cnc_mesh(_cnc_compound(yellow_shapes), _CNC_YELLOW_RGBA, 0.15, 0.40, f"{tag}_conn")
+
+    # Normalize the entire link group jointly so Y spans exact [0, L * 0.001] (<= 0.01 mm error)
+    _normalize_group_y([m_al, m_bolts, m_cable, m_motor, m_yellow], L * 0.001)
+
+    # Concentric bearing cap accent ring along Z pitch axis
+    cap_ring = Cylinder(radius=act_r * 1.04, height=act_len * 0.26)
+    cap_l = Location((0.0, 0.0, act_len * 0.46)) * Cylinder(radius=act_r * 0.82, height=act_len * 0.14)
+    cap_r = Location((0.0, 0.0, -act_len * 0.46)) * Cylinder(radius=act_r * 0.82, height=act_len * 0.14)
+    accent_mesh = _cnc_mesh(
+        _cnc_compound([cap_ring, cap_l, cap_r]),
+        [14, 165, 233, 255],
+        0.58,
+        0.26,
+        f"{tag}_accent",
+    )
+    return (
+        [("al", m_al), ("bolts", m_bolts), ("cable", m_cable), ("motor", m_motor), ("conn", m_yellow)],
+        accent_mesh,
+    )
+
+
+def _build_cnc_wrist_and_gripper_meshes(
+    l3a_mm: float,
+    l3b_mm: float,
+    ee_mm: float,
+    scale: float,
+) -> tuple[
+    list[tuple[str, trimesh.Trimesh]],
+    trimesh.Trimesh,
+    list[tuple[str, trimesh.Trimesh]],
+    list[tuple[str, trimesh.Trimesh]],
+    list[tuple[str, trimesh.Trimesh]],
+    list[tuple[str, trimesh.Trimesh]],
+]:
+    """RF-HD6 Rotary Wrist (J3/J4) with bolted flanges + 4-bar parallel linkage gripper (J5 + jaws)."""
+    rot_y = Location((0.0, 0.0, 0.0), (-90.0, 0.0, 0.0))
+
+    # --- J3 Wrist Roll (y: 0..l3a_mm) ---
+    h3a = max(25.0, l3a_mm)
+    r3_bot = 27.0 * scale
+    r3_top = 24.0 * scale
+    j3_body = Location((0.0, 0.0, h3a * 0.5)) * Cone(bottom_radius=r3_bot, top_radius=r3_top, height=h3a)
+    j3_flange = Location((0.0, 0.0, h3a - 4.5 * scale)) * Cylinder(radius=r3_top * 1.18, height=7.0 * scale)
+    j3_bolts = _cnc_bolt_ring_z(0.0, 0.0, h3a - 1.5 * scale, r3_top * 0.96, 6, 2.0 * scale, 4.0 * scale)
+    m_j3_al = _cnc_mesh(rot_y * _cnc_compound([j3_body, j3_flange]), _CNC_AL_RGBA, 0.72, 0.28, "j3_al")
+    m_j3_bolts = _cnc_mesh(rot_y * _cnc_compound(j3_bolts), _CNC_BOLT_RGBA, 0.82, 0.25, "j3_bolts")
+    _normalize_group_y([m_j3_al, m_j3_bolts], h3a * 0.001)
+
+    j3_ring = Location((0.0, 0.0, h3a * 0.45)) * Cylinder(radius=r3_bot * 1.08, height=max(6.0, h3a * 0.22))
+    m_j3_accent = _cnc_mesh(rot_y * j3_ring, [14, 165, 233, 255], 0.60, 0.26, "node_j3_accent")
+
+    # --- J4 Wrist Pitch (y: 0..l3b_mm) ---
+    h3b = max(28.0, l3b_mm)
+    hub_r = min(20.0 * scale, h3b * 0.40)
+    hub_y = min(hub_r, h3b * 0.36)
+    j4_hub = Location((0.0, hub_y, 0.0)) * Cylinder(radius=hub_r, height=40.0 * scale)
+    cheek_h = max(12.0, h3b - hub_y * 0.6)
+    cheek_y = hub_y * 0.6 + cheek_h * 0.5
+    j4_c1 = Location((0.0, cheek_y, 16.0 * scale)) * Box(26.0 * scale, cheek_h, 7.0 * scale)
+    j4_c2 = Location((0.0, cheek_y, -16.0 * scale)) * Box(26.0 * scale, cheek_h, 7.0 * scale)
+    j4_top = Location((0.0, h3b - 4.0 * scale, 0.0), (-90.0, 0.0, 0.0)) * Cylinder(
+        radius=20.0 * scale, height=8.0 * scale
+    )
+    j4_motor = Location((0.0, hub_y, 28.0 * scale)) * Box(24.0 * scale, 24.0 * scale, 22.0 * scale)
+    j4_yellow = Location((-13.0 * scale, hub_y, 30.0 * scale)) * Box(6.0 * scale, 8.0 * scale, 8.0 * scale)
+    j4_bolts = _cnc_bolt_ring_z(0.0, hub_y, -21.0 * scale, hub_r * 0.68, 6, 1.8 * scale, 3.5 * scale)
+    m_j4_al = _cnc_mesh(_cnc_compound([j4_hub, j4_c1, j4_c2, j4_top]), _CNC_AL_RGBA, 0.72, 0.28, "j4_al")
+    m_j4_motor = _cnc_mesh(j4_motor, _CNC_MOTOR_RGBA, 0.35, 0.58, "j4_motor")
+    m_j4_yellow = _cnc_mesh(j4_yellow, _CNC_YELLOW_RGBA, 0.15, 0.40, "j4_conn")
+    m_j4_bolts = _cnc_mesh(_cnc_compound(j4_bolts), _CNC_BOLT_RGBA, 0.82, 0.25, "j4_bolts")
+    _normalize_group_y([m_j4_al, m_j4_motor, m_j4_yellow, m_j4_bolts], h3b * 0.001)
+
+    # --- J5 Tool Flange + 4-Bar Parallel Linkage Gripper (y: 0..ee_mm) ---
+    h_ee = max(38.0, ee_mm)
+    flange_h = max(7.0, min(11.0, h_ee * 0.16))
+    flange_r = max(20.0, min(32.0, 23.0 * scale))
+    palm_h = max(12.0, h_ee * 0.26)
+    palm_w = max(36.0, 44.0 * scale)
+    palm_t = max(18.0, 22.0 * scale)
+
+    flange = Location((0.0, flange_h * 0.5, 0.0), (-90.0, 0.0, 0.0)) * Cylinder(radius=flange_r, height=flange_h)
+    palm = Location((0.0, flange_h + palm_h * 0.5, 0.0)) * Box(palm_w, palm_h, palm_t)
+    j5_motor = Location((0.0, flange_h + palm_h * 0.5, -(palm_t * 0.5 + 8.0 * scale))) * Box(
+        palm_w * 0.52, palm_h * 0.85, 16.0 * scale
+    )
+    j5_yellow = Location((palm_w * 0.28, flange_h + palm_h * 0.5, -(palm_t * 0.5 + 10.0 * scale))) * Box(
+        6.0 * scale, 7.0 * scale, 7.0 * scale
+    )
+    j5_flange_bolts = [
+        Location(
+            (flange_r * 0.76 * math.cos(2.0 * math.pi * k / 6.0), flange_h + 1.5, flange_r * 0.76 * math.sin(2.0 * math.pi * k / 6.0)),
+            (-90.0, 0.0, 0.0),
+        )
+        * Cylinder(radius=1.9 * scale, height=4.0 * scale)
+        for k in range(6)
+    ]
+
+    # 4-Bar Parallel Linkage Jaws (left at -X, right at +X), landing at exact y = h_ee
+    link_y0 = flange_h + palm_h * 0.78
+    jaw_span_y = max(16.0, h_ee - link_y0)
+    bar_len = jaw_span_y * 0.58
+    bar_w = max(4.2, 5.2 * scale)
+    bar_t = max(4.0, 4.6 * scale)
+    pad_h = jaw_span_y * 0.52
+    pad_w = max(5.5, 6.8 * scale)
+    pad_t = max(11.0, 14.0 * scale)
+
+    def _build_4bar_jaw(sign_x: float, tag_j: str) -> list[tuple[str, trimesh.Trimesh]]:
+        x_inner = sign_x * (palm_w * 0.22)
+        x_outer = sign_x * (palm_w * 0.42)
+        x_mid = 0.5 * (x_inner + x_outer)
+        y_bar_lo = link_y0 + bar_len * 0.42
+        y_bar_hi = link_y0 + bar_len * 0.72
+        # Twin parallel 4-bar linkage struts (front & rear Z cheeks)
+        tilt_deg = -sign_x * 22.0
+        al_j: list[Part] = []
+        pin_j: list[Part] = []
+        for sz in (-1.0, 1.0):
+            z_off = sz * (palm_t * 0.34)
+            # Lower parallel bar
+            al_j.append(
+                Location((x_mid, y_bar_lo, z_off), (0.0, 0.0, tilt_deg)) * Box(bar_w, bar_len, bar_t)
+            )
+            # Upper parallel bar
+            al_j.append(
+                Location((x_mid, y_bar_hi, z_off), (0.0, 0.0, tilt_deg)) * Box(bar_w, bar_len, bar_t)
+            )
+        # Pivot pins along Z
+        for px, py in (
+            (x_inner, link_y0),
+            (x_inner, link_y0 + bar_len * 0.32),
+            (x_outer, link_y0 + bar_len * 0.78),
+            (x_outer, link_y0 + bar_len * 1.08),
+        ):
+            pin_j.append(Location((px, py, 0.0)) * Cylinder(radius=2.1 * scale, height=palm_t * 0.92))
+        # Parallel jaw finger pad landing at exact y = h_ee
+        pad_y = h_ee - pad_h * 0.5
+        al_j.append(Location((x_outer, pad_y, 0.0)) * Box(pad_w, pad_h, pad_t))
+        return [
+            ("al", _cnc_mesh(_cnc_compound(al_j), _CNC_AL_RGBA, 0.72, 0.26, f"{tag_j}_al")),
+            ("pins", _cnc_mesh(_cnc_compound(pin_j), _CNC_BOLT_RGBA, 0.84, 0.24, f"{tag_j}_pins")),
+        ]
+
+    j5_tool_parts = [
+        ("al", _cnc_mesh(_cnc_compound([flange, palm]), _CNC_AL_RGBA, 0.72, 0.28, "j5_al")),
+        ("motor", _cnc_mesh(j5_motor, _CNC_MOTOR_RGBA, 0.35, 0.58, "j5_motor")),
+        ("conn", _cnc_mesh(j5_yellow, _CNC_YELLOW_RGBA, 0.15, 0.40, "j5_conn")),
+        ("bolts", _cnc_mesh(_cnc_compound(j5_flange_bolts), _CNC_BOLT_RGBA, 0.82, 0.25, "j5_bolts")),
+    ]
+    jaw_l_parts = _build_4bar_jaw(-1.0, "j5_jaw_l")
+    jaw_r_parts = _build_4bar_jaw(1.0, "j5_jaw_r")
+
+    # Normalize palm + both 4-bar jaws together so base sits at y=0 and jaw tips land at exact y=ee_offset
+    all_j5_meshes = [m for _, m in (j5_tool_parts + jaw_l_parts + jaw_r_parts)]
+    _normalize_group_y(all_j5_meshes, h_ee * 0.001)
+
+    return (
+        [("al", m_j3_al), ("bolts", m_j3_bolts)],
+        m_j3_accent,
+        [("al", m_j4_al), ("motor", m_j4_motor), ("conn", m_j4_yellow), ("bolts", m_j4_bolts)],
+        j5_tool_parts,
+        jaw_l_parts,
+        jaw_r_parts,
+    )
+
+
+def _build_cnc_industrial_scene(
+    L1_mm: float,
+    L2_mm: float,
+    ped_mm: float,
+    base_mm: float,
+    l3a_mm: float,
+    l3b_mm: float,
+    ee_mm: float,
+    scale: float,
+) -> trimesh.Scene:
+    """Assemble the complete RF-HD6 SOLIDWORKS-inspired high-detail articulated arm scene."""
+    scene = trimesh.Scene()
+
+    # 1. Pedestal
+    _add_cnc_group(scene, "node_pedestal", _build_cnc_pedestal_meshes(ped_mm, scale))
+
+    # 2. J0 Turret
+    _add_cnc_group(scene, "node_j0_turret", _build_cnc_turret_meshes(base_mm, scale))
+
+    # 3. J1 Upper Arm + Accent
+    u_root_w = max(36.0, min(96.0, 56.0 * scale))
+    u_tip_w = max(30.0, min(80.0, 44.0 * scale))
+    u_thick = max(24.0, min(58.0, 38.0 * scale))
+    u_act_r = max(28.0, min(68.0, 42.0 * scale))
+    u_act_len = max(56.0, min(125.0, 82.0 * scale))
+    j1_parts, j1_accent = _build_cnc_pocketed_link_meshes(
+        L1_mm, u_root_w, u_tip_w, u_thick, u_act_r, u_act_len, scale, is_forearm=False, tag="j1"
+    )
+    _add_cnc_group(scene, "node_j1_upper", j1_parts)
+    scene.add_geometry(j1_accent, node_name="node_j1_accent", geom_name="node_j1_accent")
+
+    # 4. J2 Forearm + Accent
+    f_root_w = max(30.0, min(82.0, 46.0 * scale))
+    f_tip_w = max(24.0, min(66.0, 36.0 * scale))
+    f_thick = max(20.0, min(48.0, 32.0 * scale))
+    f_act_r = max(24.0, min(56.0, 34.0 * scale))
+    f_act_len = max(48.0, min(108.0, 70.0 * scale))
+    j2_parts, j2_accent = _build_cnc_pocketed_link_meshes(
+        L2_mm, f_root_w, f_tip_w, f_thick, f_act_r, f_act_len, scale, is_forearm=True, tag="j2"
+    )
+    _add_cnc_group(scene, "node_j2_forearm", j2_parts)
+    scene.add_geometry(j2_accent, node_name="node_j2_accent", geom_name="node_j2_accent")
+
+    # 5-7. J3 Wrist Roll, J4 Wrist Pitch, J5 Bolted Flange + 4-Bar Parallel Linkage Jaws
+    j3_parts, j3_accent, j4_parts, j5_tool_parts, jaw_l_parts, jaw_r_parts = _build_cnc_wrist_and_gripper_meshes(
+        l3a_mm, l3b_mm, ee_mm, scale
+    )
+    _add_cnc_group(scene, "node_j3_wrist_roll", j3_parts)
+    scene.add_geometry(j3_accent, node_name="node_j3_accent", geom_name="node_j3_accent")
+    _add_cnc_group(scene, "node_j4_wrist_pitch", j4_parts)
+    _add_cnc_group(scene, "node_j5_tool", j5_tool_parts)
+    _add_cnc_group(scene, "node_j5_jaw_l", jaw_l_parts)
+    _add_cnc_group(scene, "node_j5_jaw_r", jaw_r_parts)
+    return scene
+
+
 def build_workcell_arm_glb(
     domain_id: str,
     L1: float,
@@ -646,6 +1241,23 @@ def build_workcell_arm_glb(
     ee_mm = max(35.0, float(ee_offset) * 1000.0)
 
     scale = max(0.75, min(2.40, (float(L1) + float(L2)) / 0.72))
+
+    if eff_style == "cnc_industrial":
+        scene = _build_cnc_industrial_scene(
+            L1_mm=L1_mm,
+            L2_mm=L2_mm,
+            ped_mm=ped_mm,
+            base_mm=base_mm,
+            l3a_mm=l3a_mm,
+            l3b_mm=l3b_mm,
+            ee_mm=ee_mm,
+            scale=scale,
+        )
+        glb_bytes = scene.export(file_type="glb")
+        tmp_out = out_path.with_suffix(".glb.tmp")
+        tmp_out.write_bytes(glb_bytes)
+        tmp_out.replace(out_path)
+        return out_path
 
     # 1. Pedestal (y: 0 -> pedestal_h)
     ped_part = _build_pedestal_part(ped_mm, scale)

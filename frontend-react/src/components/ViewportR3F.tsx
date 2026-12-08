@@ -321,6 +321,8 @@ export interface ViewportR3FProps {
   ghostGlbUrl?: string | null;
   isFeaMesh?: boolean;
   wireframe: boolean;
+  showCadEdges?: boolean;
+  onShowCadEdgesChange?: (show: boolean) => void;
   autoRotate: boolean;
   showLoads: boolean;
   meshOpacity: number;
@@ -727,14 +729,14 @@ function LoadedModel({
 
     const edgeColor =
       studioTheme === "light_keyshot"
-        ? 0x1e293b
+        ? 0x18202c
         : studioTheme === "blueprint"
           ? 0x7dd3fc
-          : 0x0b0f17;
+          : 0x18202c;
     const edgeOpacity =
       studioTheme === "blueprint"
         ? Math.min(0.65, meshOpacity * 0.7)
-        : Math.min(0.46, meshOpacity * 0.52);
+        : Math.min(0.42, meshOpacity * 0.48);
 
     sceneObj.traverse((obj: any) => {
       if (!obj.isMesh || !obj.geometry) return;
@@ -1041,7 +1043,7 @@ function IkTargetMarker({
 
 export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
   const [bounds, setBounds] = useState<THREE.Box3 | null>(null);
-  const [showEdges, setShowEdges] = useState<boolean>(true);
+  const [internalShowEdges, setInternalShowEdges] = useState<boolean>(true);
   const [xrayMode, setXrayMode] = useState<boolean>(false);
   const [internalTheme, setInternalTheme] = useState<StudioTheme>("dark_studio");
   const [sectionAxis, setSectionAxis] = useState<SectionAxis>("off");
@@ -1053,6 +1055,15 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
     hasVertexColors: false,
   });
 
+  const showEdges = props.showCadEdges ?? internalShowEdges;
+  const setShowEdges = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(showEdges) : next;
+    if (props.onShowCadEdgesChange) {
+      props.onShowCadEdgesChange(resolved);
+    } else {
+      setInternalShowEdges(resolved);
+    }
+  };
   const studioTheme = props.studioTheme ?? internalTheme;
   const setStudioTheme = props.onStudioThemeChange ?? setInternalTheme;
   const explodeFactor = props.explodeFactor ?? internalExplode;

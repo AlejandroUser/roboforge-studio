@@ -179,11 +179,13 @@ def test_v26_1_prompt_to_robot_golden_matrix(
 
 
 def test_v26_1_version_sync_contract() -> None:
-    """Verify backend FastAPI app.version and frontend v26.1 branding stay synchronized."""
-    assert app.version == "26.1.0"
+    """Verify backend FastAPI app.version and frontend branding stay synchronized."""
+    parts = app.version.split(".")
+    assert len(parts) >= 2 and int(parts[0]) >= 26
+    major_minor = f"{parts[0]}.{parts[1]}"
 
     index_html = (REPO_ROOT / "frontend-react" / "index.html").read_text(encoding="utf-8")
-    assert "v26.1" in index_html
+    assert f"v{major_minor}" in index_html
 
     app_tsx = (REPO_ROOT / "frontend-react" / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert "PRO v26.1" in app_tsx
+    assert f"PRO v{major_minor}" in app_tsx

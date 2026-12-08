@@ -310,6 +310,7 @@ export default function App() {
 
   // Viewport flags
   const [wireframe, setWireframe] = useState(false);
+  const [showCadEdges, setShowCadEdges] = useState(true);
   const [autoRotate, setAutoRotate] = useState(false);
   const [showLoads, setShowLoads] = useState(true);
   const [splitCompare, setSplitCompare] = useState(false);
@@ -1637,7 +1638,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v26.2 · R3F</span>
+            <span className="brand-badge">PRO v27.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1675,7 +1676,7 @@ export default function App() {
             className="btn-primary"
             style={{ padding: "5px 10px", fontSize: 11.5 }}
             onClick={() => setShowMissionModal(true)}
-            title="Diseñador Autónomo por Misión (Prompt-to-Robot v26.2)"
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v27.0)"
           >
             🧠 Prompt-to-Robot
           </button>
@@ -2829,6 +2830,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={`btn-tool ${showCadEdges ? "active" : ""}`}
+              onClick={() => setShowCadEdges((v) => !v)}
+              title="Mostrar/ocultar aristas técnicas CAD (SOLIDWORKS Shaded With Edges)"
+            >
+              Aristas CAD
+            </button>
+            <button
+              type="button"
               className={`btn-tool ${autoRotate ? "active" : ""}`}
               onClick={() => setAutoRotate((v) => !v)}
             >
@@ -2902,6 +2911,7 @@ export default function App() {
               playing={workcellPlaying}
               speed={workcellSpeed}
               minClearanceMm={workcellRes?.min_clearance_req_mm ?? workcellRes?.min_clearance_required_mm ?? 40}
+              showCadEdges={showCadEdges}
               title={workcellRes ? `🏭 ${workcellRes.domain_name} (${workcellRes.n_arms}× 6-DOF)` : "🏭 Célula / Cadena de Brazos Robóticos (MuJoCo 4.0)"}
               subtitle={
                 workcellRes
@@ -2916,6 +2926,8 @@ export default function App() {
             ghostGlbUrl={showGhost ? ghostUrl : null}
             isFeaMesh={viewingFea || (state.family === "adversarial" && Boolean(calculixHud))}
             wireframe={wireframe}
+            showCadEdges={showCadEdges}
+            onShowCadEdgesChange={setShowCadEdges}
             autoRotate={autoRotate}
             showLoads={showLoads}
             meshOpacity={meshOpacity}

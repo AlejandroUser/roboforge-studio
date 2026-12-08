@@ -1,4 +1,4 @@
-"""RoboForge Studio Pro v26.1 — FastAPI Router for Solo & Multi-Arm Workcell Simulation & Optimization."""
+"""RoboForge Studio Pro v27.0 — FastAPI Router for Solo & Multi-Arm Workcell Simulation & Optimization."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ WorkcellLinkStyle = Literal[
     "organic_ibeam",
     "rounded_truss",
     "tapered_solid",
+    "cnc_industrial",
 ]
 WorkcellTrajectoryProfile = Literal[
     "min_jerk",

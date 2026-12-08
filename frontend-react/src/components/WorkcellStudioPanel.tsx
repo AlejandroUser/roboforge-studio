@@ -67,7 +67,13 @@ function formatDomainIcon(icon: string): string {
   return ICON_MAP[icon.toLowerCase()] ?? icon;
 }
 
-const VALID_LINK_STYLES = new Set(["hollow_cobot", "organic_ibeam", "rounded_truss", "tapered_solid"]);
+const VALID_LINK_STYLES = new Set([
+  "hollow_cobot",
+  "organic_ibeam",
+  "rounded_truss",
+  "tapered_solid",
+  "cnc_industrial",
+]);
 
 const FALLBACK_DOMAINS: WorkcellDomainInfo[] = [
   {
@@ -268,7 +274,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v26.2</span>
+        <span className="badge-tag">v27.0</span>
       </div>
 
       <div className="field-row">
@@ -392,6 +398,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
           onChange={(e) => setLinkStyle(e.target.value)}
         >
           <option value="auto">Auto (Dominio)</option>
+          <option value="cnc_industrial">Industrial CNC (RF-HD6)</option>
           <option value="hollow_cobot">Cobot Hueco</option>
           <option value="organic_ibeam">Viga I Orgánica</option>
           <option value="rounded_truss">Celosía Biónica</option>
@@ -463,7 +470,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v26.2</strong>
+          <strong>🏭 Simulador Multi-Brazo v27.0</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
@@ -702,7 +709,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v26.2:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v27.0:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>
