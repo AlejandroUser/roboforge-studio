@@ -82,14 +82,42 @@ const ARM_COLORS = ["#0ea5e9", "#22c55e", "#f59e0b", "#a855f7"];
 const WORKPIECE_COLORS = ["#f97316", "#38bdf8", "#34d399", "#c084fc"];
 const WORKPIECE_EMISSIVES = ["#ea580c", "#0284c7", "#059669", "#9333ea"];
 const WORKCELL_CAD_EDGE_THRESHOLD_DEG = 28;
+const HARDWARE_MESH_NAME_RE = /bolt|pin|conn|cable|screw|ring/i;
+
+function isTinyOrHardwareMesh(mesh: THREE.Mesh): boolean {
+  if (mesh.name && HARDWARE_MESH_NAME_RE.test(mesh.name)) {
+    return true;
+  }
+  const geom = mesh.geometry as THREE.BufferGeometry | undefined;
+  if (!geom) return true;
+  const triCount = geom.index
+    ? geom.index.count / 3
+    : (geom.getAttribute("position")?.count ?? 0) / 3;
+  if (triCount < 8) return true;
+  if (!geom.boundingBox) {
+    geom.computeBoundingBox();
+  }
+  if (geom.boundingBox) {
+    const sx = geom.boundingBox.max.x - geom.boundingBox.min.x;
+    const sy = geom.boundingBox.max.y - geom.boundingBox.min.y;
+    const sz = geom.boundingBox.max.z - geom.boundingBox.min.z;
+    if (Math.max(sx, sy, sz) < 0.024 && triCount < 120) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function disposeWorkcellCadEdges(root: THREE.Object3D): void {
+  const geoms = new Set<THREE.BufferGeometry>();
   const mats = new Set<THREE.Material>();
   root.traverse((obj: any) => {
     if (!obj.isMesh || !obj.userData?.cadEdges) return;
     const edgeLines = obj.userData.cadEdges as THREE.LineSegments;
     obj.remove(edgeLines);
-    edgeLines.geometry?.dispose?.();
+    if (edgeLines.geometry) {
+      geoms.add(edgeLines.geometry);
+    }
     if (Array.isArray(edgeLines.material)) {
       edgeLines.material.forEach((m) => mats.add(m));
     } else if (edgeLines.material) {
@@ -97,6 +125,7 @@ function disposeWorkcellCadEdges(root: THREE.Object3D): void {
     }
     delete obj.userData.cadEdges;
   });
+  geoms.forEach((g) => g.dispose());
   mats.forEach((m) => m.dispose());
 }
 
@@ -107,10 +136,17 @@ function applyWorkcellCadEdges(root: THREE.Object3D): void {
     opacity: 0.42,
     depthTest: true,
   });
+  const edgeGeomCache = new Map<string, THREE.EdgesGeometry>();
   let attached = 0;
   root.traverse((obj: any) => {
     if (!obj.isMesh || !obj.geometry || obj.userData?.skipCadEdges) return;
-    const edgeGeom = new THREE.EdgesGeometry(obj.geometry, WORKCELL_CAD_EDGE_THRESHOLD_DEG);
+    if (isTinyOrHardwareMesh(obj as THREE.Mesh)) return;
+    const geomUuid: string = obj.geometry.uuid;
+    let edgeGeom = edgeGeomCache.get(geomUuid);
+    if (!edgeGeom) {
+      edgeGeom = new THREE.EdgesGeometry(obj.geometry, WORKCELL_CAD_EDGE_THRESHOLD_DEG);
+      edgeGeomCache.set(geomUuid, edgeGeom);
+    }
     const lines = new THREE.LineSegments(edgeGeom, edgeMat);
     lines.raycast = () => {};
     obj.add(lines);
@@ -145,8 +181,12 @@ function cloneCadNode(template: THREE.Object3D | null, accentColor?: string): TH
   cloned.scale.set(1, 1, 1);
   cloned.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+      const decorative = isTinyOrHardwareMesh(obj);
+      obj.castShadow = !decorative;
+      obj.receiveShadow = !decorative;
+      if (decorative) {
+        obj.userData.skipCadEdges = true;
+      }
       if (accentColor && obj.material) {
         const applyTint = (mat: THREE.Material) => {
           const m = mat.clone();
@@ -166,6 +206,13 @@ function cloneCadNode(template: THREE.Object3D | null, accentColor?: string): TH
 
 const CABLE_TUBULAR_SEGMENTS = 24;
 const CABLE_RADIAL_SEGMENTS = 6;
+const CABLE_RING_COS_SIN: ReadonlyArray<readonly [number, number]> = Array.from(
+  { length: CABLE_RADIAL_SEGMENTS + 1 },
+  (_, j) => {
+    const theta = (j / CABLE_RADIAL_SEGMENTS) * Math.PI * 2;
+    return [Math.cos(theta), Math.sin(theta)] as const;
+  }
+);
 
 const DynamicCableConduit: React.FC<{
   jointsRef: React.MutableRefObject<number[][]>;
@@ -175,7 +222,7 @@ const DynamicCableConduit: React.FC<{
   baseH: number;
   L1: number;
   L2: number;
-}> = ({ jointsRef, armIndex, scale, pedestalH, baseH, L1, L2 }) => {
+}> = React.memo(({ jointsRef, armIndex, scale, pedestalH, baseH, L1, L2 }) => {
   const cableData = useMemo(() => {
     const vertCount = (CABLE_TUBULAR_SEGMENTS + 1) * (CABLE_RADIAL_SEGMENTS + 1);
     const positions = new Float32Array(vertCount * 3);
@@ -217,6 +264,7 @@ const DynamicCableConduit: React.FC<{
       b: new THREE.Vector3(),
       fallbackUp: new THREE.Vector3(),
       lastQ: [Number.NaN, Number.NaN, Number.NaN],
+      frameCount: 0,
     };
   }, []);
 
@@ -227,6 +275,12 @@ const DynamicCableConduit: React.FC<{
   }, [cableData]);
 
   useFrame(() => {
+    // Throttle dynamic cable tessellation to <= 30 Hz (every 2nd frame) after initial build
+    cableData.frameCount += 1;
+    if (!Number.isNaN(cableData.lastQ[0]) && (cableData.frameCount & 1) !== 0) {
+      return;
+    }
+
     const q = jointsRef.current[armIndex];
     const q0 = q && q.length >= 3 ? q[0] : Math.PI / 2;
     const q1 = q && q.length >= 3 ? q[1] : 0.25;
@@ -320,9 +374,7 @@ const DynamicCableConduit: React.FC<{
       b.crossVectors(t, n).normalize();
 
       for (let j = 0; j <= CABLE_RADIAL_SEGMENTS; j++) {
-        const theta = (j / CABLE_RADIAL_SEGMENTS) * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
+        const [cosT, sinT] = CABLE_RING_COS_SIN[j];
         const nx = cosT * n.x + sinT * b.x;
         const ny = cosT * n.y + sinT * b.y;
         const nz = cosT * n.z + sinT * b.z;
@@ -343,14 +395,15 @@ const DynamicCableConduit: React.FC<{
   return (
     <mesh
       geometry={cableData.geometry}
-      castShadow
+      castShadow={false}
+      receiveShadow={false}
       frustumCulled={false}
       userData={{ skipCadEdges: true, skipMeasure: true }}
     >
       <meshStandardMaterial color="#181c24" roughness={0.78} metalness={0.14} />
     </mesh>
   );
-};
+});
 
 const ArticulatedArmRig: React.FC<{
   meta: WorkcellArmMeta;
@@ -359,7 +412,7 @@ const ArticulatedArmRig: React.FC<{
   graspStatesRef: React.MutableRefObject<number[]>;
   armIndex: number;
   cadTemplates: CadArmTemplates | null;
-}> = ({ meta, color, jointsRef, graspStatesRef, armIndex, cadTemplates }) => {
+}> = React.memo(({ meta, color, jointsRef, graspStatesRef, armIndex, cadTemplates }) => {
   const j0Ref = useRef<THREE.Group>(null);
   const j1Ref = useRef<THREE.Group>(null);
   const j2Ref = useRef<THREE.Group>(null);
@@ -578,7 +631,7 @@ const ArticulatedArmRig: React.FC<{
       </group>
     </group>
   );
-};
+});
 
 export type WorkcellCameraPreset = "iso" | "top" | "front" | "side" | "fit";
 
@@ -660,7 +713,7 @@ const IndustrialObstacleMesh: React.FC<{
   isDraggingRef: React.MutableRefObject<boolean>;
   onSelect?: (id: string) => void;
   onRegisterGroup: (id: string, group: THREE.Group | null) => void;
-}> = ({ obstacle, selected, measureMode, isDraggingRef, onSelect, onRegisterGroup }) => {
+}> = React.memo(({ obstacle, selected, measureMode, isDraggingRef, onSelect, onRegisterGroup }) => {
   const groupRef = useRef<THREE.Group | null>(null);
   const latestPosRef = useRef(obstacle.pos);
   latestPosRef.current = obstacle.pos;
@@ -862,12 +915,12 @@ const IndustrialObstacleMesh: React.FC<{
       )}
     </group>
   );
-};
+});
 
 const PlannedTcpPathLines: React.FC<{
   paths?: number[][][];
   collisionEvents?: number;
-}> = ({ paths, collisionEvents = 0 }) => {
+}> = React.memo(({ paths, collisionEvents = 0 }) => {
   const convertedPaths = useMemo(() => {
     if (!paths || paths.length === 0) return [];
     const result: [number, number, number][][] = [];
@@ -909,7 +962,7 @@ const PlannedTcpPathLines: React.FC<{
       ))}
     </>
   );
-};
+});
 
 const WorkcellSceneContent: React.FC<{
   armsMeta: WorkcellArmMeta[];
@@ -937,7 +990,7 @@ const WorkcellSceneContent: React.FC<{
   onMoveObstacle?: (id: string, pos: [number, number, number]) => void;
   plannedTcpPaths?: number[][][];
   collisionEvents?: number;
-}> = ({
+}> = React.memo(({
   armsMeta,
   frames,
   conveyor,
@@ -972,7 +1025,8 @@ const WorkcellSceneContent: React.FC<{
   const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
   const graspStatesRef = useRef<number[]>(armsMeta.map(() => 0));
   const workpieceRefs = useRef<(THREE.Mesh | null)[]>([]);
-  const beltStripeRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const beltInstancedRef = useRef<THREE.InstancedMesh | null>(null);
+  const stripeMatrixRef = useRef<THREE.Matrix4>(new THREE.Matrix4());
   const beltOffsetRef = useRef<number>(0);
   const timeRef = useRef<number>(0);
   const lastReportRef = useRef<number>(0);
@@ -1309,17 +1363,30 @@ const WorkcellSceneContent: React.FC<{
     };
   }, [armsMeta, conveyor]);
 
+  const updateBeltStripeMatrices = useCallback(() => {
+    const inst = beltInstancedRef.current;
+    if (!inst) return;
+    const halfBelt = convGeom.beltLen * 0.5;
+    const mat = stripeMatrixRef.current;
+    const sy = convGeom.convH + 0.0048;
+    const sz = -convGeom.convY;
+    for (let s = 0; s < convGeom.stripeCount; s++) {
+      const localX = -halfBelt + ((s * convGeom.stripePitch + beltOffsetRef.current) % convGeom.beltLen);
+      mat.makeTranslation(convGeom.convX + localX, sy, sz);
+      inst.setMatrixAt(s, mat);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+  }, [convGeom]);
+
+  useEffect(() => {
+    updateBeltStripeMatrices();
+  }, [updateBeltStripeMatrices]);
+
   useFrame((_, delta) => {
-    // Animate conveyor belt roller stripes when playing
+    // Animate instanced conveyor belt roller stripes when playing (1 GPU draw call)
     if (playing) {
       beltOffsetRef.current = (beltOffsetRef.current + delta * speed * convGeom.beltSpeed) % convGeom.stripePitch;
-    }
-    const halfBelt = convGeom.beltLen * 0.5;
-    for (let s = 0; s < convGeom.stripeCount; s++) {
-      const mesh = beltStripeRefs.current[s];
-      if (!mesh) continue;
-      const localX = -halfBelt + ((s * convGeom.stripePitch + beltOffsetRef.current) % convGeom.beltLen);
-      mesh.position.x = convGeom.convX + localX;
+      updateBeltStripeMatrices();
     }
 
     if (!frames.length) return;
@@ -1394,25 +1461,19 @@ const WorkcellSceneContent: React.FC<{
         <meshStandardMaterial color="#1e293b" roughness={0.85} />
       </mesh>
 
-      {/* Animated Conveyor Belt Roller / Chevron Stripes */}
-      {Array.from({ length: convGeom.stripeCount }).map((_, s) => (
-        <mesh
-          key={`belt_stripe_${s}`}
-          ref={(el) => {
-            beltStripeRefs.current[s] = el;
-          }}
-          position={[
-            convGeom.convX - convGeom.beltLen * 0.5 + s * convGeom.stripePitch,
-            convGeom.convH + 0.0048,
-            -convGeom.convY,
-          ]}
-          receiveShadow
-          userData={{ skipCadEdges: true }}
-        >
-          <boxGeometry args={[stripeWidth, 0.0018, Math.max(0.08, convGeom.hy * 2 - 0.08)]} />
-          <meshStandardMaterial color="#334155" metalness={0.35} roughness={0.65} />
-        </mesh>
-      ))}
+      {/* Animated Conveyor Belt Roller / Chevron Stripes (1 instanced draw call) */}
+      <instancedMesh
+        key={`belt_stripes_${convGeom.stripeCount}`}
+        ref={beltInstancedRef}
+        args={[undefined, undefined, convGeom.stripeCount]}
+        castShadow={false}
+        receiveShadow={false}
+        frustumCulled={false}
+        userData={{ skipCadEdges: true, skipMeasure: true }}
+      >
+        <boxGeometry args={[stripeWidth, 0.0018, Math.max(0.08, convGeom.hy * 2 - 0.08)]} />
+        <meshStandardMaterial color="#334155" metalness={0.35} roughness={0.65} />
+      </instancedMesh>
 
       {/* Conveyor Support Legs */}
       <mesh position={[convGeom.convX - convGeom.hx + 0.08, convGeom.legH * 0.5, -convGeom.convY]} castShadow>
@@ -1521,7 +1582,7 @@ const WorkcellSceneContent: React.FC<{
       />
     </>
   );
-};
+});
 
 export interface WorkcellViewportProps {
   armsMeta: WorkcellArmMeta[];
@@ -1711,6 +1772,7 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
 
       <Canvas
         shadows
+        dpr={[1, 1.5]}
         camera={{ position: [1.65, 1.35, 1.85], fov: 42 }}
         onPointerMissed={() => {
           if (!measureMode) {

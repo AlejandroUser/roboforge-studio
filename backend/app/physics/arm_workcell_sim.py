@@ -699,6 +699,21 @@ def _eval_arm_trajectory(
     return q_des, qd_des, qdd_des
 
 
+def _cyclic_joint_path_stats(waypoints: np.ndarray) -> tuple[float, float, int]:
+    """Return `(total_joint_path_len, max_segment_len, n_segments)` for a cyclic waypoint array."""
+    n_seg = int(waypoints.shape[0])
+    if n_seg < 2:
+        return 0.0, 0.0, n_seg
+    total_len = 0.0
+    max_seg = 0.0
+    for k in range(n_seg):
+        seg_len = float(np.linalg.norm(waypoints[(k + 1) % n_seg] - waypoints[k]))
+        total_len += seg_len
+        if seg_len > max_seg:
+            max_seg = seg_len
+    return total_len, max_seg, n_seg
+
+
 def run_workcell_mujoco_sim(
     domain_id: str,
     n_arms: int = 3,
@@ -891,10 +906,11 @@ def run_workcell_mujoco_sim(
         domain["workpiece_size_m"],
     )
 
-    # v30.0: Optional 6-DOF Goal-Biased RRT* obstacle avoidance & 3D TCP path visualization
+    # v30.0 / v32.0: Optional 6-DOF Goal-Biased RRT* obstacle avoidance & adaptive ISO/TS 15066 cycle scaling
     planned_tcp_paths: list[list[list[float]]] = []
     if clean_obstacles:
         if effective_planner == "rrt_star":
+            direct_path_stats = [_cyclic_joint_path_stats(arm_waypoints[i]) for i in range(n_arms)]
             total_replanned = 0
             all_free = True
             total_rrt_ms = 0.0
@@ -914,6 +930,17 @@ def run_workcell_mujoco_sim(
                 total_rrt_ms += float(plan_res["rrt_elapsed_ms"])
                 min_obs_clr = min(min_obs_clr, float(plan_res["min_obstacle_clearance_mm"]))
                 planned_tcp_paths.append(plan_res["planned_tcp_path"])
+
+            detour_ratio = 1.0
+            if bool(domain["iso15066_required"]) and total_replanned > 0:
+                for i in range(n_arms):
+                    d_len, d_max_seg, d_nseg = direct_path_stats[i]
+                    p_len, p_max_seg, p_nseg = _cyclic_joint_path_stats(arm_waypoints[i])
+                    len_ratio = p_len / max(d_len, 1e-6)
+                    peak_seg_ratio = (p_nseg * p_max_seg) / max(d_nseg * d_max_seg, 1e-6)
+                    detour_ratio = max(detour_ratio, len_ratio, peak_seg_ratio)
+                eff_cycle = max(eff_cycle, eff_cycle * max(1.0, detour_ratio * 1.15))
+
             planner_metrics: dict[str, Any] = {
                 "planner": "rrt_star",
                 "planner_used": "rrt_star",
@@ -923,6 +950,8 @@ def run_workcell_mujoco_sim(
                 "rrt_elapsed_ms": round(total_rrt_ms, 2),
                 "min_obstacle_clearance_mm": round(min_obs_clr, 1),
                 "total_waypoints": sum(int(w.shape[0]) for w in arm_waypoints),
+                "detour_ratio": round(detour_ratio, 3),
+                "iso15066_cycle_scaled_s": round(eff_cycle, 3),
             }
         else:
             min_obs_clr = 999.0
@@ -1043,6 +1072,22 @@ def run_workcell_mujoco_sim(
     workpieces_pos = [arm_pick_pts[i].copy() for i in range(n_arms)]
     grasp_states = [0.0 for _ in range(n_arms)]
 
+    # v32.0: Hoist contiguous DOF/qpos/actuator slices and ctrl limits outside n_steps loop
+    arm_dof_slices: list[slice | None] = []
+    arm_qpos_slices: list[slice | None] = []
+    arm_act_slices: list[slice | None] = []
+    ctrl_lo_list: list[np.ndarray] = []
+    ctrl_hi_list: list[np.ndarray] = []
+    for i in range(n_arms):
+        d_ids = arm_dof_idx[i]
+        q_ids = arm_qpos_idx[i]
+        a_ids = arm_act_idx[i]
+        arm_dof_slices.append(slice(d_ids[0], d_ids[0] + 6) if d_ids == list(range(d_ids[0], d_ids[0] + 6)) else None)
+        arm_qpos_slices.append(slice(q_ids[0], q_ids[0] + 6) if q_ids == list(range(q_ids[0], q_ids[0] + 6)) else None)
+        arm_act_slices.append(slice(a_ids[0], a_ids[0] + 6) if a_ids == list(range(a_ids[0], a_ids[0] + 6)) else None)
+        ctrl_lo_list.append(model.actuator_ctrlrange[a_ids, 0].copy())
+        ctrl_hi_list.append(model.actuator_ctrlrange[a_ids, 1].copy())
+
     for step in range(n_steps):
         t = step * dt
         u_cycle = t / eff_cycle
@@ -1061,24 +1106,34 @@ def run_workcell_mujoco_sim(
                 q_des, qd_des, qdd_des = _eval_arm_trajectory(arm_waypoints[i], u_cycle + eff_phases[i], eff_cycle)
             q_des_list.append(q_des)
 
-            q_ids = arm_qpos_idx[i]
-            d_ids = arm_dof_idx[i]
-            a_ids = arm_act_idx[i]
+            q_sl = arm_qpos_slices[i]
+            d_sl = arm_dof_slices[i]
+            a_sl = arm_act_slices[i]
 
-            q_cur = data.qpos[q_ids]
-            qd_cur = data.qvel[d_ids]
-            bias = data.qfrc_bias[d_ids]
-            passive = data.qfrc_passive[d_ids]
-            M_i = M_full[np.ix_(d_ids, d_ids)]
+            if d_sl is not None and q_sl is not None and a_sl is not None:
+                q_cur = data.qpos[q_sl]
+                qd_cur = data.qvel[d_sl]
+                bias = data.qfrc_bias[d_sl]
+                passive = data.qfrc_passive[d_sl]
+                M_i = M_full[d_sl, d_sl]
+            else:
+                q_ids = arm_qpos_idx[i]
+                d_ids = arm_dof_idx[i]
+                q_cur = data.qpos[q_ids]
+                qd_cur = data.qvel[d_ids]
+                bias = data.qfrc_bias[d_ids]
+                passive = data.qfrc_passive[d_ids]
+                M_i = M_full[np.ix_(d_ids, d_ids)]
 
             # Computed-torque feedforward + PD feedback + exact gravity/Coriolis/damping compensation
             a_cmd = qdd_des + kp_ct * (q_des - q_cur) + kd_ct * (qd_des - qd_cur)
             tau_cmd = M_i @ a_cmd + bias - passive
 
-            ctrl_lo = model.actuator_ctrlrange[a_ids, 0]
-            ctrl_hi = model.actuator_ctrlrange[a_ids, 1]
-            tau_clamped = np.clip(tau_cmd, ctrl_lo, ctrl_hi)
-            data.ctrl[a_ids] = tau_clamped
+            tau_clamped = np.clip(tau_cmd, ctrl_lo_list[i], ctrl_hi_list[i])
+            if a_sl is not None:
+                data.ctrl[a_sl] = tau_clamped
+            else:
+                data.ctrl[arm_act_idx[i]] = tau_clamped
 
             abs_tau = np.abs(tau_clamped)
             arm_tau_sq_sum[i] += tau_clamped * tau_clamped
@@ -1163,10 +1218,11 @@ def run_workcell_mujoco_sim(
             else:
                 mujoco.mj_fullM(model, data, M_full)
             for i in range(n_arms):
+                d_sl = arm_dof_slices[i]
                 d_ids = arm_dof_idx[i]
                 sid = arm_tcp_site_ids[i]
                 mujoco.mj_jacSite(model, data, jacp, None, sid)
-                J_i = jacp[:, d_ids]  # 3x6
+                J_i = jacp[:, d_sl] if d_sl is not None else jacp[:, d_ids]  # 3x6
 
                 # Phase 1: Yoshikawa translational manipulability index w(q) = sqrt(max(0, det(J @ J.T)))
                 det_jjt = float(np.linalg.det(J_i @ J_i.T))
@@ -1174,7 +1230,7 @@ def run_workcell_mujoco_sim(
                 if w_manip < arm_min_manip[i]:
                     arm_min_manip[i] = w_manip
 
-                qd_i = data.qvel[d_ids]
+                qd_i = data.qvel[d_sl] if d_sl is not None else data.qvel[d_ids]
                 v_vec = J_i @ qd_i
                 v_mag = float(np.linalg.norm(v_vec))
 
@@ -1185,7 +1241,7 @@ def run_workcell_mujoco_sim(
 
                 if v_mag > 1e-3:
                     u_dir = v_vec / v_mag
-                    M_i = M_full[np.ix_(d_ids, d_ids)]
+                    M_i = M_full[d_sl, d_sl] if d_sl is not None else M_full[np.ix_(d_ids, d_ids)]
                     try:
                         M_inv_Jt = np.linalg.solve(M_i, J_i.T)
                         Lambda_inv = J_i @ M_inv_Jt

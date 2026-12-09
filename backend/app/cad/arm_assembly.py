@@ -38,6 +38,7 @@ from .cycloidal_variants import (
 from .exporter import infer_node_semantics, part_to_studio_trimesh
 from .gear_variants import _build_gear_solid, _build_gear_spoked, _build_gear_webbed
 from .hardware_parts import (
+    BEARING_SPECS,
     build_ball_bearing,
     build_bearing_crb,
     build_bearing_tapered_30205,
@@ -230,6 +231,55 @@ def _build_base_pedestal(
         except Exception:
             pass
     return base
+
+
+def _select_joint_bearing_and_shaft_r(
+    bore_d_mm: float,
+    housing_od_mm: float,
+    *,
+    heavy_preferred: bool = False,
+    heavy_kind: str = "crb",
+) -> tuple[Part, float]:
+    """Select a bearing whose OD fits inside the bore & housing with positive wall thickness,
+    and return `(bearing_solid, shaft_radius_mm)` with guaranteed >= +0.20 mm radial clearance
+    against both the link bore and the selected bearing inner diameter.
+    """
+    bore = max(4.0, float(bore_d_mm))
+    housing_od = max(bore + 2.0, float(housing_od_mm))
+    min_wall_d = 2.0  # >= 1.0 mm wall thickness per side
+
+    bearing_solid: Part | None = None
+    bearing_id: float = 0.0
+
+    if heavy_preferred:
+        if heavy_kind == "crb" and bore >= 70.0 and (housing_od - 70.0) >= min_wall_d:
+            bearing_solid = build_bearing_crb()
+            bearing_id = 20.0
+        elif heavy_kind == "30205" and bore >= 52.0 and (housing_od - 52.0) >= min_wall_d:
+            bearing_solid = build_bearing_tapered_30205()
+            bearing_id = 25.0
+
+    if bearing_solid is None:
+        for code in ("6808", "6805", "6002", "608"):
+            b_id, b_od, _b_w = BEARING_SPECS[code]
+            if b_od <= bore + 0.05 and (housing_od - b_od) >= min_wall_d:
+                bearing_solid = build_ball_bearing(code)
+                bearing_id = b_id
+                break
+
+    if bearing_solid is None:
+        fit_od = max(6.0, min(bore, housing_od - min_wall_d))
+        fit_id = max(3.0, round(fit_od * 0.46, 2))
+        fit_w = 6.0
+        bearing_solid = Cylinder(radius=fit_od * 0.5, height=fit_w) - Cylinder(
+            radius=fit_id * 0.5, height=fit_w + 2.0
+        )
+        bearing_id = fit_id
+
+    max_from_bore = min(bore * 0.46, max(1.5, bore * 0.5 - 0.20))
+    max_from_bearing = max(1.5, bearing_id * 0.5 - 0.20)
+    shaft_r = round(min(max_from_bore, max_from_bearing), 3)
+    return bearing_solid, shaft_r
 
 
 def _build_joint_housing(center: tuple[float, float, float], radius: float, length_y: float) -> Part:
@@ -571,12 +621,25 @@ def build_and_export_arm_assembly(
         "wrist_tube": _named_mesh(wrist_tube, link_rgba, 0.55, 0.32, "wrist_tube"),
         "tcp_flange": _named_mesh(tcp_flange, [242, 182, 58, 255], 0.70, 0.28, "tcp_flange"),
     }
-    printer_profile = {
-        "name": req.printer_id or "Bambu Lab X1-Carbon",
-        "bed_x_mm": 256.0,
-        "bed_y_mm": 256.0,
-        "bed_z_mm": 256.0,
-    }
+    from ..physics.profiles import load_printers
+
+    printers_db = load_printers()
+    pid = req.printer_id or "bambu_x1c"
+    raw_printer = printers_db.get(pid)
+    if raw_printer:
+        printer_profile = {
+            "name": str(raw_printer.get("name", pid)),
+            "bed_x_mm": float(raw_printer.get("bed_x_mm", 256.0)),
+            "bed_y_mm": float(raw_printer.get("bed_y_mm", 256.0)),
+            "bed_z_mm": float(raw_printer.get("bed_z_mm", 256.0)),
+        }
+    else:
+        printer_profile = {
+            "name": pid,
+            "bed_x_mm": 256.0,
+            "bed_y_mm": 256.0,
+            "bed_z_mm": 256.0,
+        }
     dfm_audit = audit_assembly_dfm(
         printable_parts=printable_parts,
         placed_meshes=placed_meshes,
@@ -1157,30 +1220,50 @@ def build_modular_arm_assembly(
     wrist_tube_placed, tcp_flange_placed = _build_wrist_and_tcp(p2_fore, req.wrist_mm, a3_deg, scale)
 
     # Joint hardware (bearing collars & shafts spanning axial layers cleanly, incl. DH lateral bridge)
+    # Select fitted bearings first so both bearing OD (housing fit) and shaft OD (+0.20 mm ID/bore clearance) are guaranteed.
+    mech_cfg = getattr(req, "mechatronics", None)
+    bus_arch = getattr(mech_cfg, "bus_architecture", "can_fd_bus")
+    use_heavy_bearings = (bus_arch == "teensy_dm542") or (req.payload_kg >= 2.5)
+
+    sh_bore = float(slots.upper_arm.root_end.bore_diameter_mm)
+    sh_housing_od = float(slots.upper_arm.root_end.outer_diameter_mm)
+    el_bore = float(slots.forearm.root_end.bore_diameter_mm)
+    el_housing_od = float(slots.forearm.root_end.outer_diameter_mm)
+    wr_bore = float(slots.forearm.tip_end.bore_diameter_mm)
+    wr_housing_od = float(slots.forearm.tip_end.outer_diameter_mm)
+
+    bearing_j1_raw, sh_shaft_r = _select_joint_bearing_and_shaft_r(
+        sh_bore, sh_housing_od, heavy_preferred=use_heavy_bearings, heavy_kind="crb"
+    )
+    bearing_j2_raw, el_shaft_r = _select_joint_bearing_and_shaft_r(
+        el_bore, el_housing_od, heavy_preferred=use_heavy_bearings, heavy_kind="30205"
+    )
+    bearing_j3_raw, wr_shaft_r = _select_joint_bearing_and_shaft_r(
+        wr_bore, wr_housing_od, heavy_preferred=False
+    )
+
     sh_hw_len = upper_t + float(slots.shoulder_gear.face_width_mm) + float(slots.shoulder_mount.wall_thickness_mm) + 12.0
     el_hw_len = abs(y_forearm - y_upper) + upper_t * 0.5 + forearm_t * 0.5 + float(slots.elbow_gear.face_width_mm) + 10.0
     wr_hw_len = forearm_t + 14.0
 
     joint_hw_shoulder = _build_joint_housing(
         (0.0, 0.0, float(req.base_height_mm)),
-        radius=max(10.0, float(slots.upper_arm.root_end.bore_diameter_mm) * 0.48),
+        radius=sh_shaft_r,
         length_y=sh_hw_len,
     )
     joint_hw_elbow = _build_joint_housing(
         (p1[0], 0.5 * (y_upper + y_forearm), p1[2]),
-        radius=max(8.0, float(slots.forearm.root_end.bore_diameter_mm) * 0.48),
+        radius=el_shaft_r,
         length_y=el_hw_len,
     )
     joint_hw_wrist = _build_joint_housing(
         p2_fore,
-        radius=max(7.0, float(slots.forearm.tip_end.bore_diameter_mm) * 0.46),
+        radius=wr_shaft_r,
         length_y=wr_hw_len,
     )
 
     # 2b. v4.0 / v4.1 Real 3D Hardware: Motors / Dual RC Servos, 25T Horns, Bearings, Gripper, Fasteners & MCU Box
-    mech_cfg = getattr(req, "mechatronics", None)
     joint_acts = getattr(mech_cfg, "joint_actuators", None) or {}
-    bus_arch = getattr(mech_cfg, "bus_architecture", "can_fd_bus")
     default_j1_motor = (
         "nema23_76mm" if slots.shoulder_mount.actuator_type == "nema23" else "nema17_48mm"
     )
@@ -1318,22 +1401,10 @@ def build_modular_arm_assembly(
             * build_dual_servo_clevis(width_mm=clevis_el_w, depth_mm=clevis_d - 2.0, height_mm=clevis_h - 2.0, bolt_d_mm=clevis_bolt_d)
         )
 
-    # Real Ball Bearings (or CRB RU42 / Tapered 30205 on heavy/industrial arms)
-    sh_bore = float(slots.upper_arm.root_end.bore_diameter_mm)
-    b1_code = "6808" if sh_bore >= 42.0 else ("6002" if sh_bore >= 28.0 else "608")
-    el_bore = float(slots.forearm.root_end.bore_diameter_mm)
-    b2_code = "6002" if el_bore >= 28.0 else "608"
-
-    use_heavy_bearings = (bus_arch == "teensy_dm542") or (req.payload_kg >= 2.5)
-    bearing_j1_placed = Location((0.0, 0.0, float(req.base_height_mm))) * (
-        rot_z_to_plus_y * (build_bearing_crb() if use_heavy_bearings else build_ball_bearing(b1_code))
-    )
-    bearing_j2_placed = Location((p1[0], y_forearm * 0.5, p1[2])) * (
-        rot_z_to_plus_y * (build_bearing_tapered_30205() if use_heavy_bearings else build_ball_bearing(b2_code))
-    )
-    bearing_j3_placed = Location(p2_fore) * (
-        rot_z_to_plus_y * build_ball_bearing("608")
-    )
+    # Real Ball Bearings (or CRB RU42 / Tapered 30205 when bore & housing wall permit)
+    bearing_j1_placed = Location((0.0, 0.0, float(req.base_height_mm))) * (rot_z_to_plus_y * bearing_j1_raw)
+    bearing_j2_placed = Location((p1[0], y_forearm * 0.5, p1[2])) * (rot_z_to_plus_y * bearing_j2_raw)
+    bearing_j3_placed = Location(p2_fore) * (rot_z_to_plus_y * bearing_j3_raw)
 
     # v5.0: Real 3D Cycloidal / Planetary reducers when selected in mechatronics config
     j1_reducer_id = str(getattr(j1_spec, "reducer_id", "") or "").lower()

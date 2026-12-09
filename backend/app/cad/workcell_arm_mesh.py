@@ -38,7 +38,7 @@ from .hardware_parts import (
     build_vacuum_nozzle,
 )
 
-WORKCELL_MESH_CACHE_VERSION = "v28.0a"
+WORKCELL_MESH_CACHE_VERSION = "v32.0a"
 WORKCELL_MESH_DIR = EXPORTS_ROOT / "workcell_meshes"
 
 # 0.05 mm (0.00005 m) micro-clearance hygiene for CNC industrial sub-assemblies
@@ -636,20 +636,57 @@ def _cnc_mesh(
     )
 
 
+def _merge_colored_meshes(
+    colored_parts: list[tuple[trimesh.Trimesh, list[int]]],
+    metallic: float,
+    roughness: float,
+    name: str,
+) -> trimesh.Trimesh:
+    """Concatenate static sub-meshes inside a kinematic node via `trimesh.util.concatenate`
+    using per-vertex RGBA colors so multi-tone PBR parts render in a single GPU draw call.
+    """
+    prepared: list[trimesh.Trimesh] = []
+    for mesh, rgba in colored_parts:
+        if mesh is None or len(mesh.vertices) == 0:
+            continue
+        m = mesh.copy()
+        vc = np.tile(np.asarray(rgba, dtype=np.uint8), (len(m.vertices), 1))
+        m.visual = trimesh.visual.ColorVisuals(mesh=m, vertex_colors=vc)
+        prepared.append(m)
+    if not prepared:
+        return trimesh.Trimesh()
+    merged = prepared[0] if len(prepared) == 1 else trimesh.util.concatenate(prepared)
+    merged.visual.material = trimesh.visual.material.PBRMaterial(
+        name=name,
+        baseColorFactor=[255, 255, 255, 255],
+        metallicFactor=metallic,
+        roughnessFactor=roughness,
+    )
+    return merged
+
+
 def _add_cnc_group(
     scene: trimesh.Scene,
     parent_name: str,
     parts: list[tuple[str, trimesh.Trimesh]],
 ) -> None:
     """Attach one or more material-separated sub-meshes under an exact kinematic parent node."""
+    valid = [(suffix, mesh) for suffix, mesh in parts if mesh is not None and len(mesh.vertices) > 0]
+    if not valid:
+        return
+    if len(valid) == 1 and valid[0][0] == "body":
+        scene.add_geometry(
+            valid[0][1],
+            node_name=parent_name,
+            geom_name=parent_name,
+        )
+        return
     scene.graph.update(
         frame_from=scene.graph.base_frame,
         frame_to=parent_name,
         matrix=np.eye(4),
     )
-    for suffix, mesh in parts:
-        if mesh is None or len(mesh.vertices) == 0:
-            continue
+    for suffix, mesh in valid:
         child_name = f"{parent_name}_{suffix}"
         scene.add_geometry(
             mesh,
@@ -777,7 +814,13 @@ def _build_cnc_pedestal_meshes(ped_mm: float, scale: float) -> list[tuple[str, t
     m_motor = _cnc_mesh(rot_y * motor_z_comp, _CNC_MOTOR_RGBA, 0.35, 0.58, "ped_motor")
     m_yellow = _cnc_mesh(rot_y * yellow_conn, _CNC_YELLOW_RGBA, 0.15, 0.40, "ped_conn")
     _normalize_group_y([m_al, m_bolts, m_motor, m_yellow], ped_mm * 0.001)
-    return [("al", m_al), ("bolts", m_bolts), ("motor", m_motor), ("conn", m_yellow)]
+    m_body = _merge_colored_meshes(
+        [(m_al, _CNC_AL_RGBA), (m_motor, _CNC_MOTOR_RGBA), (m_yellow, _CNC_YELLOW_RGBA)],
+        metallic=0.58,
+        roughness=0.36,
+        name="ped_body",
+    )
+    return [("body", m_body), ("bolts", m_bolts)]
 
 
 def _build_cnc_turret_meshes(base_mm: float, scale: float) -> list[tuple[str, trimesh.Trimesh]]:
@@ -844,7 +887,13 @@ def _build_cnc_turret_meshes(base_mm: float, scale: float) -> list[tuple[str, tr
     m_motor = _cnc_mesh(rot_y * motors_z, _CNC_MOTOR_RGBA, 0.35, 0.58, "j0_motor")
     m_yellow = _cnc_mesh(rot_y * yellow_z, _CNC_YELLOW_RGBA, 0.15, 0.40, "j0_conn")
     _normalize_group_y([m_al, m_bolts, m_motor, m_yellow], base_mm * 0.001)
-    return [("al", m_al), ("bolts", m_bolts), ("motor", m_motor), ("conn", m_yellow)]
+    m_body = _merge_colored_meshes(
+        [(m_al, _CNC_AL_RGBA), (m_motor, _CNC_MOTOR_RGBA), (m_yellow, _CNC_YELLOW_RGBA)],
+        metallic=0.58,
+        roughness=0.36,
+        name="j0_body",
+    )
+    return [("body", m_body), ("bolts", m_bolts)]
 
 
 def _build_cnc_pocketed_link_meshes(
@@ -858,6 +907,8 @@ def _build_cnc_pocketed_link_meshes(
     *,
     is_forearm: bool,
     tag: str,
+    elbow_act_r: float | None = None,
+    elbow_act_len: float | None = None,
 ) -> tuple[list[tuple[str, trimesh.Trimesh]], trimesh.Trimesh]:
     """RF-HD6 CNC-pocketed Upper Arm / Forearm with recessed side lightening pockets,
     raised perimeter ribs, rear elbow motor overhang, and black external cable conduit + U-clamps.
@@ -956,23 +1007,34 @@ def _build_cnc_pocketed_link_meshes(
     )
 
     # 3. Rear elbow motor overhang (matte-black NEMA-23 with yellow connector boot)
+    # Offset cleanly outside the J2 bearing collar (`node_j2_accent`) sweep radius for 0.0 mm overlap at q2 = 0°..120°.
     motor_shapes: list[Part] = []
     yellow_shapes: list[Part] = []
     m_size = max(34.0, (44.0 if is_forearm else 48.0) * scale)
     m_len = max(38.0, (48.0 if is_forearm else 54.0) * scale)
+    eff_elbow_r = elbow_act_r if elbow_act_r is not None else act_r
+    eff_elbow_len = elbow_act_len if elbow_act_len is not None else act_len
     if is_forearm:
-        # Forearm rear elbow overhang sits near root (y ~ root_w*0.55, protruding -X)
-        my = max(m_size * 0.5 + 2.0, root_w * 0.6)
-        mx = -(beam_w * 0.5 + m_len * 0.48)
+        # Forearm rear elbow overhang sits cleanly above the J2 bearing collar sweep radius
+        # with enough radial/axial offset to clear the upper-arm billet beam through q2 = 0°..120°.
+        j2_sweep_r = eff_elbow_r * 1.04 + 54.0 * scale
+        my_min = j2_sweep_r + m_size * 0.5
+        my_max = max(my_min, L - tip_w * 0.55 - m_size * 0.5 - 2.0)
+        my = min(my_max, max(my_min, root_w * 0.6 + m_size * 0.5))
+        mx = -(beam_w * 0.5 + m_len * 0.5 + 1.0)
         motor_shapes.append(Location((mx, my, 0.0)) * Box(m_len, m_size, m_size))
         yellow_shapes.append(
             Location((mx - m_len * 0.15, my, m_size * 0.5 + 4.5 * scale + _CNC_MICRO_CLEARANCE_MM))
             * Box(12.0 * scale, 12.0 * scale, 9.0 * scale)
         )
     else:
-        # Upper arm elbow-drive motor block mounted on +Z side near tip (kept inside [0, L])
-        my = min(L - m_size * 0.5 - 2.0, L - tip_w * 0.65)
-        mz = beam_t * 0.5 + m_len * 0.44
+        # Upper arm elbow-drive motor block mounted on +Z side cleanly below the J2 bearing collar sweep radius
+        j2_sweep_r = eff_elbow_r * 1.04 + 4.0 * scale
+        my_target = min(L - j2_sweep_r - m_size * 0.5, L - tip_w * 0.65 - m_size * 0.5)
+        my = max(root_w * 0.55 + m_size * 0.5 + 2.0, my_target)
+        mz = beam_t * 0.5 + m_len * 0.5 + 1.0
+        if my + m_size * 0.5 > L - j2_sweep_r:
+            mz = max(mz, eff_elbow_len * 0.54 + 2.0 + m_len * 0.5)
         motor_shapes.append(Location((0.0, my, mz)) * Box(m_size, m_size, m_len))
         yellow_shapes.append(
             Location((-m_size * 0.5 - 4.0 * scale - _CNC_MICRO_CLEARANCE_MM, my, mz + m_len * 0.2))
@@ -988,6 +1050,19 @@ def _build_cnc_pocketed_link_meshes(
     # Normalize the entire link group jointly so Y spans exact [0, L * 0.001] (<= 0.01 mm error)
     _normalize_group_y([m_al, m_bolts, m_cable, m_motor, m_yellow], L * 0.001)
 
+    m_body = _merge_colored_meshes(
+        [(m_al, _CNC_AL_RGBA), (m_motor, _CNC_MOTOR_RGBA), (m_yellow, _CNC_YELLOW_RGBA)],
+        metallic=0.58,
+        roughness=0.36,
+        name=f"{tag}_body",
+    )
+    m_hw = _merge_colored_meshes(
+        [(m_bolts, _CNC_BOLT_RGBA), (m_cable, _CNC_CABLE_RGBA)],
+        metallic=0.45,
+        roughness=0.48,
+        name=f"{tag}_bolts_cable",
+    )
+
     # Concentric bearing cap accent ring along Z pitch axis
     cap_ring = Cylinder(radius=act_r * 1.04, height=act_len * 0.26)
     cap_l = Location((0.0, 0.0, act_len * 0.46)) * Cylinder(radius=act_r * 0.82, height=act_len * 0.14)
@@ -1000,7 +1075,7 @@ def _build_cnc_pocketed_link_meshes(
         f"{tag}_accent",
     )
     return (
-        [("al", m_al), ("bolts", m_bolts), ("cable", m_cable), ("motor", m_motor), ("conn", m_yellow)],
+        [("body", m_body), ("bolts_cable", m_hw)],
         accent_mesh,
     )
 
@@ -1149,13 +1224,54 @@ def _build_cnc_wrist_and_gripper_meshes(
     all_j5_meshes = [m for _, m in (j5_tool_parts + jaw_l_parts + jaw_r_parts)]
     _normalize_group_y(all_j5_meshes, h_ee * 0.001)
 
+    m_j3_body = _merge_colored_meshes(
+        [(m_j3_al, _CNC_AL_RGBA), (m_j3_bolts, _CNC_BOLT_RGBA)],
+        metallic=0.74,
+        roughness=0.27,
+        name="j3_body",
+    )
+    m_j4_body = _merge_colored_meshes(
+        [
+            (m_j4_al, _CNC_AL_RGBA),
+            (m_j4_motor, _CNC_MOTOR_RGBA),
+            (m_j4_yellow, _CNC_YELLOW_RGBA),
+            (m_j4_bolts, _CNC_BOLT_RGBA),
+        ],
+        metallic=0.60,
+        roughness=0.35,
+        name="j4_body",
+    )
+    m_j5_body = _merge_colored_meshes(
+        [
+            (j5_tool_parts[0][1], _CNC_AL_RGBA),
+            (j5_tool_parts[1][1], _CNC_MOTOR_RGBA),
+            (j5_tool_parts[2][1], _CNC_YELLOW_RGBA),
+            (j5_tool_parts[3][1], _CNC_BOLT_RGBA),
+        ],
+        metallic=0.60,
+        roughness=0.35,
+        name="j5_body",
+    )
+    m_jaw_l_body = _merge_colored_meshes(
+        [(jaw_l_parts[0][1], _CNC_AL_RGBA), (jaw_l_parts[1][1], _CNC_BOLT_RGBA)],
+        metallic=0.74,
+        roughness=0.26,
+        name="j5_jaw_l_body",
+    )
+    m_jaw_r_body = _merge_colored_meshes(
+        [(jaw_r_parts[0][1], _CNC_AL_RGBA), (jaw_r_parts[1][1], _CNC_BOLT_RGBA)],
+        metallic=0.74,
+        roughness=0.26,
+        name="j5_jaw_r_body",
+    )
+
     return (
-        [("al", m_j3_al), ("bolts", m_j3_bolts)],
+        [("body", m_j3_body)],
         m_j3_accent,
-        [("al", m_j4_al), ("motor", m_j4_motor), ("conn", m_j4_yellow), ("bolts", m_j4_bolts)],
-        j5_tool_parts,
-        jaw_l_parts,
-        jaw_r_parts,
+        [("body", m_j4_body)],
+        [("body", m_j5_body)],
+        [("body", m_jaw_l_body)],
+        [("body", m_jaw_r_body)],
     )
 
 
@@ -1178,26 +1294,46 @@ def _build_cnc_industrial_scene(
     # 2. J0 Turret
     _add_cnc_group(scene, "node_j0_turret", _build_cnc_turret_meshes(base_mm, scale))
 
-    # 3. J1 Upper Arm + Accent
+    # 3. J1 Upper Arm + Accent (pass J2 elbow collar envelope so upper-arm elbow motor clears it cleanly)
     u_root_w = max(36.0, min(96.0, 56.0 * scale))
     u_tip_w = max(30.0, min(80.0, 44.0 * scale))
     u_thick = max(24.0, min(58.0, 38.0 * scale))
     u_act_r = max(28.0, min(68.0, 42.0 * scale))
     u_act_len = max(56.0, min(125.0, 82.0 * scale))
-    j1_parts, j1_accent = _build_cnc_pocketed_link_meshes(
-        L1_mm, u_root_w, u_tip_w, u_thick, u_act_r, u_act_len, scale, is_forearm=False, tag="j1"
-    )
-    _add_cnc_group(scene, "node_j1_upper", j1_parts)
-    scene.add_geometry(j1_accent, node_name="node_j1_accent", geom_name="node_j1_accent")
-
-    # 4. J2 Forearm + Accent
     f_root_w = max(30.0, min(82.0, 46.0 * scale))
     f_tip_w = max(24.0, min(66.0, 36.0 * scale))
     f_thick = max(20.0, min(48.0, 32.0 * scale))
     f_act_r = max(24.0, min(56.0, 34.0 * scale))
     f_act_len = max(48.0, min(108.0, 70.0 * scale))
+    j1_parts, j1_accent = _build_cnc_pocketed_link_meshes(
+        L1_mm,
+        u_root_w,
+        u_tip_w,
+        u_thick,
+        u_act_r,
+        u_act_len,
+        scale,
+        is_forearm=False,
+        tag="j1",
+        elbow_act_r=f_act_r,
+        elbow_act_len=f_act_len,
+    )
+    _add_cnc_group(scene, "node_j1_upper", j1_parts)
+    scene.add_geometry(j1_accent, node_name="node_j1_accent", geom_name="node_j1_accent")
+
+    # 4. J2 Forearm + Accent
     j2_parts, j2_accent = _build_cnc_pocketed_link_meshes(
-        L2_mm, f_root_w, f_tip_w, f_thick, f_act_r, f_act_len, scale, is_forearm=True, tag="j2"
+        L2_mm,
+        f_root_w,
+        f_tip_w,
+        f_thick,
+        f_act_r,
+        f_act_len,
+        scale,
+        is_forearm=True,
+        tag="j2",
+        elbow_act_r=f_act_r,
+        elbow_act_len=f_act_len,
     )
     _add_cnc_group(scene, "node_j2_forearm", j2_parts)
     scene.add_geometry(j2_accent, node_name="node_j2_accent", geom_name="node_j2_accent")

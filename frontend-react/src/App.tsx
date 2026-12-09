@@ -172,6 +172,13 @@ interface StudioState {
   arm: typeof DEFAULT_ARM;
 }
 
+const DEFAULT_WORKCELL_ARMS_META = [
+  { id: "arm_0", base_x: -0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+  { id: "arm_1", base_x: 0.0, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+  { id: "arm_2", base_x: 0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
+];
+const EMPTY_WORKCELL_FRAMES: NonNullable<WorkcellSimResult["frames"]> = [];
+
 const INITIAL_STATE: StudioState = {
   family: "links",
   link: DEFAULT_LINK,
@@ -379,6 +386,9 @@ export default function App() {
   const [workcellPlanner, setWorkcellPlanner] = useState<WorkcellPlanner>("direct");
   const handleMoveObstacle = useCallback((id: string, pos: [number, number, number]) => {
     setWorkcellObstacles((prev) => prev.map((o) => (o.id === id ? { ...o, pos } : o)));
+  }, []);
+  const handleToggleWorkcellPlay = useCallback(() => {
+    setWorkcellPlaying((p) => !p);
   }, []);
   const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
   const [calculixHud, setCalculixHud] = useState<{
@@ -1704,7 +1714,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v30.0 · R3F</span>
+            <span className="brand-badge">PRO v32.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1742,7 +1752,7 @@ export default function App() {
             className="btn-primary"
             style={{ padding: "5px 10px", fontSize: 11.5 }}
             onClick={() => setShowMissionModal(true)}
-            title="Diseñador Autónomo por Misión (Prompt-to-Robot v30.0)"
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v32.0)"
           >
             🧠 Prompt-to-Robot
           </button>
@@ -3099,14 +3109,8 @@ export default function App() {
 
           {state.family === "workcell" ? (
             <WorkcellViewport
-              armsMeta={
-                workcellRes?.arms_meta || [
-                  { id: "arm_0", base_x: -0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
-                  { id: "arm_1", base_x: 0.0, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
-                  { id: "arm_2", base_x: 0.56, base_y: 0, base_z: 0, yaw: 0, L1: 0.34, L2: 0.30, L3: 0.14 },
-                ]
-              }
-              frames={workcellRes?.frames || []}
+              armsMeta={workcellRes?.arms_meta || DEFAULT_WORKCELL_ARMS_META}
+              frames={workcellRes?.frames || EMPTY_WORKCELL_FRAMES}
               conveyor={workcellRes?.conveyor}
               armMeshUrl={workcellRes?.arm_mesh_url ?? null}
               playing={workcellPlaying}
@@ -3119,7 +3123,7 @@ export default function App() {
               measureMode={measureMode}
               onFrameIdxChange={setWorkcellFrameIdx}
               seekFrameIdx={workcellSeekIdx}
-              onTogglePlay={() => setWorkcellPlaying((p) => !p)}
+              onTogglePlay={handleToggleWorkcellPlay}
               onSpeedChange={setWorkcellSpeed}
               cameraPreset={workcellCamPreset}
               cameraPresetNonce={workcellCamNonce}

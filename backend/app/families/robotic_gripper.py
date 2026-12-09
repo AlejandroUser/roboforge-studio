@@ -166,7 +166,9 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
         clevis_y_mid = clevis_y_lo + clevis_t * 0.5  # +17.1 mm
         clevis_h = (z_palm_piv - palm_h) + 7.5
 
-        # 2. Printable Part 1: gripper_palm (ISO 9409-1-50-4-M6 + servo pocket + Y-axis M4 clevis ears)
+        # 2. Printable Part 1: gripper_palm (ISO 9409-1-50-4-M6 + servo pocket + 2x M3 servo mounting holes + Y-axis M4 clevis ears)
+        servo_m3_x = 24.5  # Standard MG996R / DS3218 mounting tab spacing (±24.5 mm along 41 mm pocket)
+        servo_m3_r = 1.70  # Ø3.4 mm clearance hole for M3 servo mounting screws
         with BuildSketch(Plane.XY) as palm_base_sk:
             RectangleRounded(palm_w, palm_d, radius=10.0)
             # ISO 9409-1-50-4-M6 mounting bolt circle (4x Ø6.44 mm on Ø50 mm PCD)
@@ -174,6 +176,10 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
                 ang = math.radians(45.0 + k * 90.0)
                 with Locations((iso_pcd_r * math.cos(ang), iso_pcd_r * math.sin(ang))):
                     Circle(radius=iso_hole_r, mode=Mode.SUBTRACT)
+            # 2x M3 servo mounting thru-holes flanking the 41x21 mm servo pocket
+            for sx in (-servo_m3_x, servo_m3_x):
+                with Locations((sx, 0.0)):
+                    Circle(radius=servo_m3_r, mode=Mode.SUBTRACT)
             # Central cable pass-through bore
             Circle(radius=5.22, mode=Mode.SUBTRACT)
 
@@ -181,6 +187,10 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
             RectangleRounded(palm_w, palm_d, radius=10.0)
             # Top-open standard 25 kg servo pocket (41.0 x 21.0 mm) -> 0% overhangs!
             RectangleRounded(41.0, 21.0, radius=2.0, mode=Mode.SUBTRACT)
+            # 2x M3 servo mounting clearance holes (Ø3.4 mm at ±24.5 mm)
+            for sx in (-servo_m3_x, servo_m3_x):
+                with Locations((sx, 0.0)):
+                    Circle(radius=servo_m3_r, mode=Mode.SUBTRACT)
             # Keep ISO bolt clearance holes accessible through the top face
             for k in range(4):
                 ang = math.radians(45.0 + k * 90.0)
@@ -283,15 +293,18 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
         servo_hw_g = 68.0  # 25 kg metal-gear servo + M4/M6 hardware
         gripper_mass_g = round(printed_mass_g + servo_hw_g, 1)
 
-        # 6. DXF ISO 9409-1-50-4-M6 flange mounting template
-        dxf_circles = [(0.0, 0.0, 5.22)] + [
-            (
-                iso_pcd_r * math.cos(math.radians(45.0 + k * 90.0)),
-                iso_pcd_r * math.sin(math.radians(45.0 + k * 90.0)),
-                iso_hole_r,
-            )
-            for k in range(4)
-        ]
+        # 6. DXF ISO 9409-1-50-4-M6 flange mounting template + 2x M3 servo mounting holes
+        dxf_circles = (
+            [(0.0, 0.0, 5.22), (-servo_m3_x, 0.0, servo_m3_r), (servo_m3_x, 0.0, servo_m3_r)]
+            + [
+                (
+                    iso_pcd_r * math.cos(math.radians(45.0 + k * 90.0)),
+                    iso_pcd_r * math.sin(math.radians(45.0 + k * 90.0)),
+                    iso_hole_r,
+                )
+                for k in range(4)
+            ]
+        )
         dxf_path = write_simple_dxf_outline(
             dxf_circles,
             [(-palm_w * 0.5, -palm_d * 0.5, palm_w * 0.5, palm_d * 0.5)],
@@ -317,7 +330,7 @@ class RoboticGripperPlugin(ProjectFamilyPlugin):
                 category_label="Palma Base ISO 50 mm",
                 part_code="GRP-PLM-01",
                 part_name="gripper_palm",
-                spec=f"Palma {palm_w:.0f}×{palm_d:.0f} mm · Brida ISO 9409-1-50-4-M6 (4×Ø6.44) + bolsillo servo",
+                spec=f"Palma {palm_w:.0f}×{palm_d:.0f} mm · Brida ISO 9409-1-50-4-M6 (4×Ø6.44) + bolsillo servo + 2×Ø3.4 M3",
                 qty=1,
                 unit_cost_usd=6.5,
                 total_cost_usd=6.5,

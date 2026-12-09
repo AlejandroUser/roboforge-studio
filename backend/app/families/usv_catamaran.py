@@ -37,7 +37,7 @@ from build123d import (
 )
 
 from ..cad.propeller_gen import generate_propeller_part
-from ..schemas import MasterBomItem, ProjectGenerateRequest, ProjectGenerateResponse
+from ..schemas import DFMCheckItem, MasterBomItem, ProjectGenerateRequest, ProjectGenerateResponse
 from .base import ProjectFamilyPlugin, package_project_exports, write_simple_dxf_outline
 
 USV_PRESETS: dict[str, dict[str, Any]] = {
@@ -146,7 +146,22 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
         beam_mm = max(280.0, min(520.0, float(cfg.get("beam_mm", 360.0))))
         hull_w_mm = max(56.0, min(115.0, float(cfg.get("hull_w_mm", 86.0))))
         hull_h_mm = max(60.0, min(120.0, float(cfg.get("hull_h_mm", 94.0))))
-        payload_g = max(300.0, min(4000.0, float(cfg.get("payload_g", 1200.0))))
+        raw_payload_g = float(cfg.get("payload_g", 1200.0))
+        payload_min_g = 300.0
+        payload_max_g = 4000.0
+        payload_g = max(payload_min_g, min(payload_max_g, raw_payload_g))
+        payload_clamped = (raw_payload_g > payload_max_g) or (raw_payload_g < payload_min_g)
+        warnings: list[str] = []
+        if raw_payload_g > payload_max_g:
+            warnings.append(
+                f"Carga útil solicitada ({raw_payload_g:.0f} g) excede el límite hidrostático de 4000 g; "
+                f"limitada a {payload_g:.0f} g para preservar flotabilidad y estabilidad GM."
+            )
+        elif raw_payload_g < payload_min_g:
+            warnings.append(
+                f"Carga útil solicitada ({raw_payload_g:.0f} g) es inferior al mínimo operativo de 300 g; "
+                f"ajustada a {payload_g:.0f} g."
+            )
         solar_w = max(5.0, min(80.0, float(cfg.get("solar_w", 25.0))))
 
         density = float(material.get("density_g_cm3", 1.18))
@@ -476,6 +491,10 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             "dual_thrust_kgf": dual_thrust_kgf,
             "usv_mass_g": usv_mass_g,
             "safety_factor": safety_factor,
+            "payload_clamped": payload_clamped,
+            "requested_payload_g": round(raw_payload_g, 1),
+            "effective_payload_g": round(payload_g, 1),
+            "warnings": warnings,
         }
 
         bom = [
@@ -573,7 +592,13 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             "thruster_right": [-58.0, -24.0, 0.0],
         }
 
-        return package_project_exports(
+        notes = [
+            *warnings,
+            f"Estabilidad transversal catamarán GM = {metacentric_height_gm_mm:.1f} mm (desplazamiento {displacement_kg:.2f} kg, reserva flotabilidad {reserve_buoyancy_pct:.1f}%).",
+            f"Propulsión diferencial dual 3.5\" ({dual_thrust_kgf:.2f} kgf, V_casco {hull_speed_kn:.2f} kn) · Solar {solar_w:.0f} W -> {solar_endurance_hr:.1f} h / {cruise_range_km:.1f} km.",
+        ]
+
+        resp = package_project_exports(
             family_id=self.family_id,
             preset_id=preset["id"],
             name=preset["name"],
@@ -587,9 +612,26 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             explode_vectors=explode_vectors,
             metrics=metrics,
             bom=bom,
-            notes=[
-                f"Estabilidad transversal catamarán GM = {metacentric_height_gm_mm:.1f} mm (desplazamiento {displacement_kg:.2f} kg, reserva flotabilidad {reserve_buoyancy_pct:.1f}%).",
-                f"Propulsión diferencial dual 3.5\" ({dual_thrust_kgf:.2f} kgf, V_casco {hull_speed_kn:.2f} kn) · Solar {solar_w:.0f} W -> {solar_endurance_hr:.1f} h / {cruise_range_km:.1f} km.",
-            ],
+            notes=notes,
             dxf_path=dxf_path,
         )
+        if payload_clamped and warnings:
+            over_limit = raw_payload_g > payload_max_g
+            resp.dfm_audit.checks.append(
+                DFMCheckItem(
+                    id="hydrostatic_payload_limit",
+                    label="Límite hidrostático de carga útil",
+                    status="fail" if over_limit else "warn",
+                    detail=warnings[0],
+                )
+            )
+            if over_limit:
+                resp.dfm_audit.status = "fail"
+                resp.dfm_audit.summary = f"ALERTA HIDROSTÁTICA: {warnings[0]}"
+            elif resp.dfm_audit.status == "pass":
+                resp.dfm_audit.status = "warn"
+                resp.dfm_audit.summary = f"AVISO: {warnings[0]}"
+            cap_score = 55 if over_limit else 75
+            cur_score = int(resp.metrics.get("design_quality_score", 100))
+            resp.metrics["design_quality_score"] = min(cur_score, cap_score)
+        return resp
