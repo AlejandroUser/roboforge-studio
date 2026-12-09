@@ -507,11 +507,11 @@ def run_step_fea(
     # Boundary conditions: fixed root bore/boss nodes
     notes: list[str] = []
     r_root = np.hypot(coords[:, 0], coords[:, 1])
-    fixed_nodes = np.where(r_root <= float(req.root_end.bore_diameter_mm) * 0.65)[0]
+    fixed_nodes = np.nonzero(r_root <= float(req.root_end.bore_diameter_mm) * 0.65)[0]
     if len(fixed_nodes) < 8:
         x_min = float(np.min(coords[:, 0]))
         x_thresh = x_min + max(6.0, float(req.root_end.outer_diameter_mm) * 0.25)
-        fixed_nodes = np.where(coords[:, 0] <= x_thresh)[0]
+        fixed_nodes = np.nonzero(coords[:, 0] <= x_thresh)[0]
         if len(fixed_nodes) < 8:
             fixed_nodes = np.argsort(coords[:, 0])[: max(12, n_nodes // 40)]
         notes.append(
@@ -524,12 +524,12 @@ def run_step_fea(
 
     # Tip distributed load nodes
     r_tip = np.hypot(coords[:, 0] - float(req.length_mm), coords[:, 1])
-    load_nodes = np.where(r_tip <= float(req.tip_end.bore_diameter_mm) * 0.65)[0]
+    load_nodes = np.nonzero(r_tip <= float(req.tip_end.bore_diameter_mm) * 0.65)[0]
     load_nodes = np.setdiff1d(load_nodes, fixed_nodes)
     if len(load_nodes) < 4:
         x_max = float(np.max(coords[:, 0]))
         x_thresh = x_max - max(6.0, float(req.tip_end.outer_diameter_mm) * 0.25)
-        load_nodes = np.setdiff1d(np.where(coords[:, 0] >= x_thresh)[0], fixed_nodes)
+        load_nodes = np.setdiff1d(np.nonzero(coords[:, 0] >= x_thresh)[0], fixed_nodes)
         if len(load_nodes) < 4:
             candidates = np.setdiff1d(np.argsort(coords[:, 0])[::-1], fixed_nodes)
             load_nodes = candidates[: max(8, n_nodes // 50)]
@@ -607,7 +607,7 @@ def run_mount_fea(
     min_y = float(np.min(coords[:, 1]))
 
     # Clamp bottom face of base plate
-    fixed_nodes = np.where(coords[:, 2] <= min_z + 1.5)[0]
+    fixed_nodes = np.nonzero(coords[:, 2] <= min_z + 1.5)[0]
     if len(fixed_nodes) < 8:
         fixed_nodes = np.argsort(coords[:, 2])[: max(12, n_nodes // 30)]
         notes.append(
@@ -622,7 +622,7 @@ def run_mount_fea(
     z_mid = min_z + 0.5 * (max_z - min_z)
     y_plate_max = min_y + float(req.wall_thickness_mm) + 1.5
     load_mask = (coords[:, 1] <= y_plate_max) & (coords[:, 2] >= z_mid)
-    load_nodes = np.setdiff1d(np.where(load_mask)[0], fixed_nodes)
+    load_nodes = np.setdiff1d(np.nonzero(load_mask)[0], fixed_nodes)
     if len(load_nodes) < 4:
         candidates = np.setdiff1d(np.argsort(coords[:, 2])[::-1], fixed_nodes)
         load_nodes = candidates[: max(8, n_nodes // 40)]
@@ -707,7 +707,7 @@ def run_gear_fea(
     r_max = float(np.max(radii))
 
     # Clamp central shaft bore nodes
-    fixed_nodes = np.where(radii <= float(req.bore_diameter_mm) * 0.65)[0]
+    fixed_nodes = np.nonzero(radii <= float(req.bore_diameter_mm) * 0.65)[0]
     if len(fixed_nodes) < 8:
         fixed_nodes = np.argsort(radii)[: max(12, n_nodes // 30)]
         notes.append(
@@ -719,7 +719,7 @@ def run_gear_fea(
         )
 
     # Apply tangential force on right outer tooth sector (x >= 0.78 * r_max)
-    load_nodes = np.setdiff1d(np.where(coords[:, 0] >= 0.78 * r_max)[0], fixed_nodes)
+    load_nodes = np.setdiff1d(np.nonzero(coords[:, 0] >= 0.78 * r_max)[0], fixed_nodes)
     if len(load_nodes) < 4:
         candidates = np.setdiff1d(np.argsort(coords[:, 0])[::-1], fixed_nodes)
         load_nodes = candidates[: max(8, n_nodes // 40)]

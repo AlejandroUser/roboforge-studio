@@ -17,11 +17,32 @@ MuJoCo 4.0 (`dt = 0.002 s`, `implicitfast`), and computes real physical KPIs:
 from __future__ import annotations
 
 import math
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _resolve_safe_export_dir(export_dir: str | Path) -> Path:
+    """Resolve and validate a workcell export directory within allowed workspace/temp roots."""
+    raw = Path(export_dir)
+    if ".." in raw.parts or "\x00" in str(raw):
+        raise ValueError(f"Unsafe export directory path: {export_dir!r}")
+    cwd_root = Path.cwd().resolve()
+    project_root = _PROJECT_ROOT.resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    resolved = raw.resolve() if raw.is_absolute() else (cwd_root / raw).resolve()
+    if not (
+        resolved.is_relative_to(cwd_root)
+        or resolved.is_relative_to(project_root)
+        or resolved.is_relative_to(temp_root)
+    ):
+        raise ValueError(f"Export directory outside allowed workspace roots: {resolved}")
+    return resolved
 
 try:
     import mujoco  # type: ignore
@@ -681,14 +702,19 @@ def run_workcell_mujoco_sim(
     # Export MJCF if requested
     mjcf_url: str | None = None
     if export_dir is not None:
-        out_path = Path(export_dir)
+        out_path = _resolve_safe_export_dir(export_dir)
         out_path.mkdir(parents=True, exist_ok=True)
-        (out_path / "workcell_model.mjcf.xml").write_text(mjcf_xml, encoding="utf-8")
-        (out_path / "workcell_model_mjcf.xml").write_text(mjcf_xml, encoding="utf-8")
+        primary_mjcf = (out_path / Path("workcell_model.mjcf.xml").name).resolve()
+        alias_mjcf = (out_path / Path("workcell_model_mjcf.xml").name).resolve()
+        if not (primary_mjcf.is_relative_to(out_path) and alias_mjcf.is_relative_to(out_path)):
+            raise ValueError(f"MJCF export target escaped output directory: {out_path}")
+        primary_mjcf.write_text(mjcf_xml, encoding="utf-8")
+        alias_mjcf.write_text(mjcf_xml, encoding="utf-8")
         if design_hash:
-            mjcf_url = f"/api/files/{design_hash}/workcell_model_mjcf.xml"
+            safe_hash = Path(design_hash).name
+            mjcf_url = f"/api/files/{safe_hash}/workcell_model_mjcf.xml"
         else:
-            mjcf_url = str(out_path / "workcell_model.mjcf.xml")
+            mjcf_url = str(primary_mjcf)
 
     # Resolve joint/site/geom IDs and joint limits
     arm_qpos_idx: list[list[int]] = []

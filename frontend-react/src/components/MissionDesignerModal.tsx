@@ -79,6 +79,9 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Prompt-to-Robot"
       style={{
         position: "fixed",
         inset: 0,
@@ -90,7 +93,9 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
         justifyContent: "center",
         padding: 16,
       }}
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         style={{
@@ -104,7 +109,6 @@ export const MissionDesignerModal: React.FC<MissionDesignerModalProps> = ({
           boxShadow: "0 24px 60px rgba(0,0,0,0.55)",
           color: "#f8fafc",
         }}
-        onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
           <div>

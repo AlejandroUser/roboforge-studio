@@ -581,7 +581,7 @@ def _parse_dat_outputs(dat_path: Path) -> tuple[list[float], list[float], list[f
     for i, line in enumerate(lines):
         if "total force (fx,fy,fz)" in line.lower():
             for j in range(i + 1, min(i + 5, len(lines))):
-                nums = re.findall(r"[-+]?\d+\.\d+E[-+]?\d+|[-+]?\d+\.\d+", lines[j], flags=re.IGNORECASE)
+                nums = re.findall(r"[-+]?\d{1,20}\.\d{1,20}(?:E[-+]?\d{1,4})?", lines[j], flags=re.IGNORECASE)
                 if len(nums) >= 3:
                     rf_total = [float(nums[0]), float(nums[1]), float(nums[2])]
                     break
@@ -611,7 +611,7 @@ def _parse_dat_outputs(dat_path: Path) -> tuple[list[float], list[float], list[f
         if in_freq:
             if not line.strip() or "MODE" in line.upper() or "EIGENVALUE" in line.upper() or "RAD/TIME" in line.upper():
                 continue
-            nums = re.findall(r"[-+]?\d+\.\d+E[-+]?\d+|[-+]?\d+\.\d+", line, flags=re.IGNORECASE)
+            nums = re.findall(r"[-+]?\d{1,20}\.\d{1,20}(?:E[-+]?\d{1,4})?", line, flags=re.IGNORECASE)
             if len(nums) >= 3:
                 # Columns: MODE_NO (int before floats), EIGENVALUE, RAD/TIME, CYCLES/TIME (Hz), IMAG
                 # Because MODE_NO is integer without dot, nums[0]=eig, nums[1]=rad/s, nums[2]=Hz
@@ -1418,11 +1418,11 @@ def run_live_calculix_heatmap_case(
 
         def _fix_fc(pts: np.ndarray) -> np.ndarray:
             r = np.hypot(pts[:, 0], pts[:, 1])
-            return np.where((r <= 24.0) & (pts[:, 2] <= np.min(pts[:, 2]) + 2.5))[0]
+            return np.nonzero((r <= 24.0) & (pts[:, 2] <= np.min(pts[:, 2]) + 2.5))[0]
 
         def _load_tips(pts: np.ndarray) -> list[tuple[int, int, float]]:
             r = np.hypot(pts[:, 0], pts[:, 1])
-            tip_idx = np.where(r >= np.max(r) * 0.84)[0]
+            tip_idx = np.nonzero(r >= np.max(r) * 0.84)[0]
             f_each = total_f_n / max(len(tip_idx), 1)
             return [(int(i) + 1, 3, float(f_each)) for i in tip_idx]
 
@@ -1450,11 +1450,11 @@ def run_live_calculix_heatmap_case(
 
         def _fix_wing_root(pts: np.ndarray) -> np.ndarray:
             z_min = float(np.min(pts[:, 2]))
-            return np.where(pts[:, 2] <= z_min + 6.0)[0]
+            return np.nonzero(pts[:, 2] <= z_min + 6.0)[0]
 
         def _load_wing_tip(pts: np.ndarray) -> list[tuple[int, int, float]]:
             z_max = float(np.max(pts[:, 2]))
-            idx = np.where(pts[:, 2] >= z_max - 12.0)[0]
+            idx = np.nonzero(pts[:, 2] >= z_max - 12.0)[0]
             f_each = lift_4g_n / max(len(idx), 1)
             # Bending normal to chord plane (Y axis in upright print orientation)
             return [(int(i) + 1, 2, float(f_each)) for i in idx]
@@ -1479,7 +1479,7 @@ def run_live_calculix_heatmap_case(
 
         def _fix_rov_flange(pts: np.ndarray) -> np.ndarray:
             z_max = float(np.max(pts[:, 2]))
-            return np.where(pts[:, 2] >= z_max - 4.0)[0]
+            return np.nonzero(pts[:, 2] >= z_max - 4.0)[0]
 
         def _dload_rov_ext(faces_info):
             out_f = []
@@ -1671,7 +1671,7 @@ def run_vtol_aeroelastic_vlm_calculix(
         loads: dict[int, float] = {}
 
         # (a) Distribute inboard VLM spanwise lift L'(y) along root segment nodes (z > z_min + 8 mm)
-        span_idx = np.where(pts[:, 2] > z_min + 8.0)[0]
+        span_idx = np.nonzero(pts[:, 2] > z_min + 8.0)[0]
         if len(span_idx) > 0 and inboard_lift_n > 0.0:
             y_local = pts[span_idx, 2] - z_min
             w = np.interp(y_local, bin_centers, bin_lift_n, left=bin_lift_n[0], right=0.0)
@@ -1682,7 +1682,7 @@ def run_vtol_aeroelastic_vlm_calculix(
                 loads[nid] = loads.get(nid, 0.0) + inboard_lift_n * float(wi)
 
         # (b) Apply outboard wing VLM shear load at the outboard splice face (z >= z_max - 12 mm)
-        tip_idx = np.where(pts[:, 2] >= z_max - 12.0)[0]
+        tip_idx = np.nonzero(pts[:, 2] >= z_max - 12.0)[0]
         if len(tip_idx) > 0 and outboard_lift_n > 0.0:
             f_tip = outboard_lift_n / float(len(tip_idx))
             for idx in tip_idx:

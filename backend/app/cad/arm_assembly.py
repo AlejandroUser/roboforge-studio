@@ -292,6 +292,27 @@ def _build_wrist_and_tcp(
     return wrist_part, flange_part
 
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _resolve_safe_export_dir(out_dir: Path) -> Path:
+    """Resolve and validate an export directory within allowed workspace/temp roots."""
+    raw = Path(out_dir)
+    if ".." in raw.parts or "\x00" in str(raw):
+        raise ValueError(f"Unsafe export directory path: {out_dir!r}")
+    cwd_root = Path.cwd().resolve()
+    project_root = _PROJECT_ROOT.resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    resolved = raw.resolve() if raw.is_absolute() else (cwd_root / raw).resolve()
+    if not (
+        resolved.is_relative_to(cwd_root)
+        or resolved.is_relative_to(project_root)
+        or resolved.is_relative_to(temp_root)
+    ):
+        raise ValueError(f"Export directory outside allowed workspace roots: {resolved}")
+    return resolved
+
+
 def build_and_export_arm_assembly(
     req: ArmAssemblyRequest,
     material: dict[str, Any],
@@ -302,6 +323,7 @@ def build_and_export_arm_assembly(
     from .dfm_auditor import audit_assembly_dfm, compute_design_quality_score
     from .digital_twin_export import export_ros2_package_files
 
+    out_dir = _resolve_safe_export_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Scale cross-section cleanly with payload

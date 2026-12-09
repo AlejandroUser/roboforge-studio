@@ -182,12 +182,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   return (
     <div
       className="cmdk-backdrop"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Paleta de Comandos RoboForge"
     >
-      <div className="cmdk-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="cmdk-modal">
         <div className="cmdk-search-row">
           <span className="cmdk-icon">⌘</span>
           <input

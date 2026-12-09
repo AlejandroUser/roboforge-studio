@@ -573,7 +573,7 @@ def evaluate_electro_thermal_bus(
     if isinstance(awg, int):
         awg_num = awg
     else:
-        m = re.search(r"(\d+)\s*AWG", str(awg), re.IGNORECASE)
+        m = re.search(r"(\d{1,4})\s{0,4}AWG", str(awg), re.IGNORECASE)
         awg_num = int(m.group(1)) if m else 18
     r_per_m = AWG_RESISTANCE_OHM_PER_M.get(awg_num, 0.02095)
 

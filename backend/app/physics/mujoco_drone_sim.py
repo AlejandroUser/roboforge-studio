@@ -237,7 +237,7 @@ def run_mujoco_drone_digital_twin(
         if float(data.qpos[2]) <= 0.06 and t > 0.6:
             touchdown_vel_ms = abs(float(data.qvel[2]))
             break
-    if touchdown_vel_ms == 0.0:
+    if math.isclose(touchdown_vel_ms, 0.0):
         touchdown_vel_ms = abs(float(data.qvel[2]))
     motor_fail_pass = touchdown_vel_ms <= 5.5
 

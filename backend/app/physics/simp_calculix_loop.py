@@ -56,11 +56,11 @@ def run_simp_calculix_closed_loop(
 
         def _fix_root(pts: np.ndarray) -> np.ndarray:
             x_min = float(np.min(pts[:, 0]))
-            return np.where(pts[:, 0] <= x_min + 12.0)[0]
+            return np.nonzero(pts[:, 0] <= x_min + 12.0)[0]
 
         def _load_tip(pts: np.ndarray) -> list[tuple[int, int, float]]:
             x_max = float(np.max(pts[:, 0]))
-            idx = np.where(pts[:, 0] >= x_max - 12.0)[0]
+            idx = np.nonzero(pts[:, 0] >= x_max - 12.0)[0]
             f_each = -tip_force_n / max(len(idx), 1)
             return [(int(i) + 1, 3, float(f_each)) for i in idx]
 

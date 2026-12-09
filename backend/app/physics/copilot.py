@@ -70,7 +70,7 @@ def _parse_prompt_constraints(
         if defl_match
         else text
     )
-    len_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(mm|cm)\b", text_no_defl)
+    len_match = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(mm|cm)\b", text_no_defl)
     if len_match:
         raw_val = float(len_match.group(1).replace(",", "."))
         unit = len_match.group(2)
@@ -80,8 +80,8 @@ def _parse_prompt_constraints(
         constraints.append(f"Longitud: {length_mm:.0f} mm")
 
     # 5. Load in N or kg
-    load_n_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:n|newtons?)\b", text)
-    load_kg_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?)\b", text)
+    load_n_match = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:n|newtons?)\b", text)
+    load_kg_match = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:kg|kilos?)\b", text)
     if load_n_match:
         load_n = max(1.0, min(500.0, float(load_n_match.group(1).replace(",", "."))))
         updates["tip_load_n"] = round(load_n, 1)
@@ -94,7 +94,7 @@ def _parse_prompt_constraints(
 
     # 6. Safety factor
     sf_match = re.search(
-        r"(?:fs|sf|factor(?:\s+de\s+seguridad)?|safety\s*factor)\s*(?:>=|=>|>|=|:|de)?\s*(\d+(?:[.,]\d+)?)",
+        r"(?:fs|sf|factor(?:\s{1,4}de\s{1,4}seguridad)?|safety\s{0,4}factor)\s{0,4}(?:>=|=>|>|=|:|de)?\s{0,4}(\d{1,6}(?:[.,]\d{1,4})?)",
         text,
     )
     if sf_match:
@@ -103,7 +103,7 @@ def _parse_prompt_constraints(
         constraints.append(f"Factor de Seguridad objetivo: ≥ {sf:.2f}")
 
     # 7. Temperature
-    temp_match = re.search(r"(\d+(?:[.,]\d+)?)\s*°?\s*c\b", text)
+    temp_match = re.search(r"(\d{1,6}(?:[.,]\d{1,4})?)\s{0,4}(?:°\s{0,2})?c\b", text)
     if temp_match:
         temp_c = max(-10.0, min(150.0, float(temp_match.group(1).replace(",", "."))))
         updates["operating_temp_c"] = round(temp_c, 1)
@@ -338,7 +338,7 @@ def analyze_2d_blueprint(
         dims = re.findall(r"(\d{2,3}(?:\.\d+)?)\s*mm", decoded, flags=re.IGNORECASE)
         if dims:
             vals = sorted({float(v) for v in dims if 40.0 <= float(v) <= 450.0}, reverse=True)
-            if vals and not re.search(r"\d+\s*mm", extracted_prompt, re.IGNORECASE):
+            if vals and not re.search(r"\d{1,8}\s{0,4}mm", extracted_prompt, re.IGNORECASE):
                 extracted_prompt = f"{extracted_prompt} {vals[0]:.0f} mm".strip()
             notes.append(f"Cotas detectadas en texto del PDF: {', '.join(f'{v:.0f} mm' for v in vals[:4])}.")
         else:

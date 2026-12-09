@@ -179,7 +179,7 @@ class RoboForgeApp {
     this.autoGenTimer = setTimeout(() => {
       this.autoGenTimer = null;
       if (!this.isRunningFea) {
-        this.runGeneration();
+        void this.runGeneration();
       }
     }, delayMs);
   }
@@ -191,7 +191,7 @@ class RoboForgeApp {
       tab.addEventListener("click", () => {
         const nextFamily = tab.dataset.family;
         if (nextFamily && nextFamily !== this.activeFamily) {
-          this.switchFamily(nextFamily);
+          void this.switchFamily(nextFamily);
         }
       });
     });
@@ -199,7 +199,7 @@ class RoboForgeApp {
     window.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
-        this.runGeneration();
+        void this.runGeneration();
       }
     });
   }
@@ -450,7 +450,9 @@ class RoboForgeApp {
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "")
+        .split("_")
+        .filter(Boolean)
+        .join("_")
         .slice(0, 26);
       return base.length >= 2 ? base : `${prefix}_${Date.now().toString().slice(-4)}`;
     };
@@ -545,7 +547,7 @@ class RoboForgeApp {
     input?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        this.runCopilot();
+        void this.runCopilot();
       }
     });
   }
@@ -775,7 +777,7 @@ class RoboForgeApp {
           this.feaDeformScale = deformScale;
           if (this.feaLoadDirEl) this.feaLoadDirEl.value = loadDirection;
           if (this.feaDeformScaleEl) this.feaDeformScaleEl.value = String(deformScale);
-          this.runFeaSimulation();
+          void this.runFeaSimulation();
         },
       }
     );
@@ -1157,5 +1159,5 @@ class RoboForgeApp {
 
 document.addEventListener("DOMContentLoaded", () => {
   const app = new RoboForgeApp();
-  app.init();
+  void app.init();
 });

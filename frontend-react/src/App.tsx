@@ -1735,7 +1735,7 @@ export default function App() {
               hidden
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) openProject(f);
+                if (f) void openProject(f);
                 e.target.value = "";
               }}
             />
@@ -1787,7 +1787,7 @@ export default function App() {
                       hidden
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) handleBlueprintUpload(f);
+                        if (f) void handleBlueprintUpload(f);
                         e.target.value = "";
                       }}
                     />
@@ -1824,7 +1824,7 @@ export default function App() {
                     hidden
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) handleStepUpload(f);
+                      if (f) void handleStepUpload(f);
                       e.target.value = "";
                     }}
                   />
@@ -3211,7 +3211,7 @@ export default function App() {
                   onChange={(e) => {
                     const next = e.target.value as "y_inplane" | "z_outofplane";
                     setLoadDir(next);
-                    runFea(next, deformScale);
+                    void runFea(next, deformScale);
                   }}
                 >
                   <option value="y_inplane">Carga Y (plano)</option>
@@ -3222,7 +3222,7 @@ export default function App() {
                   onChange={(e) => {
                     const next = Number(e.target.value);
                     setDeformScale(next);
-                    runFea(loadDir, next);
+                    void runFea(loadDir, next);
                   }}
                 >
                   <option value={0}>Deform. 0×</option>
@@ -3290,10 +3290,20 @@ export default function App() {
                 <div
                   key={v.variant_id}
                   className={`variant-card ${activeVariant?.variant_id === v.variant_id ? "active" : ""}`}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     setActiveVariant(v);
                     setViewingFea(false);
                     setViewingGyroid(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setActiveVariant(v);
+                      setViewingFea(false);
+                      setViewingGyroid(false);
+                    }
                   }}
                 >
                   <div className="pareto-head">
@@ -3321,41 +3331,43 @@ export default function App() {
                       <strong>{v.metrics.tip_deflection_mm.toFixed(2)} mm</strong>
                     </div>
                   </div>
-                  <div className="dl-row" onClick={(e) => e.stopPropagation()}>
-                    <a className="dl-link" href={v.step_url} download>.STEP</a>
-                    <a className="dl-link" href={v.stl_url} download>.STL</a>
+                  <div className="dl-row">
+                    <a className="dl-link" href={v.step_url} download onClick={(e) => e.stopPropagation()}>.STEP</a>
+                    <a className="dl-link" href={v.stl_url} download onClick={(e) => e.stopPropagation()}>.STL</a>
                     {v.threemf_url && (
-                      <a className="dl-link" href={v.threemf_url} download>.3MF</a>
+                      <a className="dl-link" href={v.threemf_url} download onClick={(e) => e.stopPropagation()}>.3MF</a>
                     )}
                   </div>
-                  <div className="assign-row" onClick={(e) => e.stopPropagation()}>
+                  <div className="assign-row">
                     {state.family === "links" && (
                       <>
                         <button
                           type="button"
                           className="btn-assign"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             assignToArmSlot(
                               "upper_arm",
                               state.link,
                               v.variant_id,
                               `${v.name} · ${state.link.length_mm}mm`
-                            )
-                          }
+                            );
+                          }}
                         >
                           → Brazo Sup.
                         </button>
                         <button
                           type="button"
                           className="btn-assign"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             assignToArmSlot(
                               "forearm",
                               state.link,
                               v.variant_id,
                               `${v.name} · ${state.link.length_mm}mm`
-                            )
-                          }
+                            );
+                          }}
                         >
                           → Antebrazo
                         </button>
@@ -3365,14 +3377,15 @@ export default function App() {
                       <button
                         type="button"
                         className="btn-assign"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           assignToArmSlot(
                             "shoulder_mount",
                             state.mount,
                             v.variant_id,
                             `${v.name} · ${state.mount.actuator_type.toUpperCase()}`
-                          )
-                        }
+                          );
+                        }}
                       >
                         → Montura Hombro
                       </button>
@@ -3382,28 +3395,30 @@ export default function App() {
                         <button
                           type="button"
                           className="btn-assign"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             assignToArmSlot(
                               "shoulder_gear",
                               state.gear,
                               v.variant_id,
                               `${v.name} · ${state.gear.teeth}T`
-                            )
-                          }
+                            );
+                          }}
                         >
                           → Transm. Hombro
                         </button>
                         <button
                           type="button"
                           className="btn-assign"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             assignToArmSlot(
                               "elbow_gear",
                               state.gear,
                               v.variant_id,
                               `${v.name} · ${state.gear.teeth}T`
-                            )
-                          }
+                            );
+                          }}
                         >
                           → Transm. Codo
                         </button>

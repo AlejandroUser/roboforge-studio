@@ -3,11 +3,33 @@
 from __future__ import annotations
 
 import math
+import re
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _resolve_safe_export_dir(output_dir: Path) -> Path:
+    """Resolve and validate an export directory within allowed workspace/temp roots."""
+    raw = Path(output_dir)
+    if ".." in raw.parts or "\x00" in str(raw):
+        raise ValueError(f"Unsafe export directory path: {output_dir!r}")
+    cwd_root = Path.cwd().resolve()
+    project_root = _PROJECT_ROOT.resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    resolved = raw.resolve() if raw.is_absolute() else (cwd_root / raw).resolve()
+    if not (
+        resolved.is_relative_to(cwd_root)
+        or resolved.is_relative_to(project_root)
+        or resolved.is_relative_to(temp_root)
+    ):
+        raise ValueError(f"Export directory outside allowed workspace roots: {resolved}")
+    return resolved
 
 
 def _box_inertia(mass_kg: float, lx_m: float, ly_m: float, lz_m: float) -> tuple[float, float, float]:
@@ -262,23 +284,31 @@ def export_ros2_package_files(
     output_dir: Path,
 ) -> list[Path]:
     """Generate a ready-to-build ROS 2 ament_cmake description package under `output_dir/ros2_pkg/`."""
-    pkg_name = "".join(c if c.isalnum() or c == "_" else "_" for c in f"roboforge_{family_id}_{preset_id}").lower()
-    pkg_root = Path(output_dir) / "ros2_pkg"
-    launch_dir = pkg_root / "launch"
-    urdf_dir = pkg_root / "urdf"
-    meshes_dir = pkg_root / "meshes"
+    base_dir = _resolve_safe_export_dir(output_dir)
+    pkg_name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"roboforge_{family_id}_{preset_id}").lower()
+    pkg_root = (base_dir / "ros2_pkg").resolve()
+    if not pkg_root.is_relative_to(base_dir):
+        raise ValueError(f"ROS 2 package root escaped output directory: {pkg_root}")
+    launch_dir = (pkg_root / "launch").resolve()
+    urdf_dir = (pkg_root / "urdf").resolve()
+    meshes_dir = (pkg_root / "meshes").resolve()
     pkg_root.mkdir(parents=True, exist_ok=True)
     launch_dir.mkdir(parents=True, exist_ok=True)
     urdf_dir.mkdir(parents=True, exist_ok=True)
     meshes_dir.mkdir(parents=True, exist_ok=True)
 
     urdf_name = Path(urdf_path).name if urdf_path else "robot_model.urdf"
-    copied_urdf_path = urdf_dir / urdf_name
+    copied_urdf_path = (urdf_dir / urdf_name).resolve()
+    if not copied_urdf_path.is_relative_to(urdf_dir):
+        raise ValueError(f"Unsafe URDF filename: {urdf_name!r}")
     if urdf_path and Path(urdf_path).exists():
         shutil.copy2(Path(urdf_path), copied_urdf_path)
 
-    src_mesh_path = Path(output_dir) / stl_filename
-    copied_mesh_path = meshes_dir / stl_filename
+    safe_stl_name = Path(stl_filename).name
+    src_mesh_path = (base_dir / safe_stl_name).resolve()
+    copied_mesh_path = (meshes_dir / safe_stl_name).resolve()
+    if not (src_mesh_path.is_relative_to(base_dir) and copied_mesh_path.is_relative_to(meshes_dir)):
+        raise ValueError(f"Unsafe mesh filename: {stl_filename!r}")
     if src_mesh_path.exists():
         shutil.copy2(src_mesh_path, copied_mesh_path)
 

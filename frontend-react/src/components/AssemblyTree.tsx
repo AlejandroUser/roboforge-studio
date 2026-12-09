@@ -38,7 +38,15 @@ export const AssemblyTree: React.FC<AssemblyTreeProps> = ({
           <div
             key={n.id}
             className={`tree-row ${selectedNode === n.id ? "active" : ""}`}
+            role="button"
+            tabIndex={0}
             onClick={() => onSelectNode(n.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelectNode(n.id);
+              }
+            }}
           >
             <div className="tree-row-main">
               <strong>{n.label}</strong>

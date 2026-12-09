@@ -73,7 +73,7 @@
         <button type="button" class="tool-btn" id="btn-open-project" title="Abrir proyecto guardado (.rforge)">
           Abrir
         </button>
-        <input type="file" id="project-file-input" accept=".rforge,.json" hidden />
+        <input type="file" id="project-file-input" accept=".rforge,.json" aria-label="Abrir archivo de proyecto" hidden />
 
         <button type="button" class="btn-primary" id="btn-generate" title="Generar variantes (Ctrl+Enter)">
           <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -99,7 +99,7 @@
           </div>
 
           <div class="step-dropzone" id="step-dropzone" role="button" tabindex="0" aria-label="Subir archivo .STEP de referencia">
-            <input type="file" id="step-file-input" accept=".step,.stp,.STEP,.STP" class="hidden" />
+            <input type="file" id="step-file-input" accept=".step,.stp,.STEP,.STP" aria-label="Subir archivo .STEP de referencia" class="hidden" />
             <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 16V4M12 4L7.5 8.5M12 4L16.5 8.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
               <path d="M4 15.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -140,6 +140,7 @@
               type="text"
               id="copilot-prompt"
               class="num-input text-input"
+              aria-label="Objetivo de optimización para el Copiloto IA"
               placeholder="Ej. Brazo de 240mm para 40N en PA12-CF con FS >= 2.5"
               maxlength="600"
             />
@@ -826,8 +827,8 @@
           </div>
 
           <div class="control-group">
-            <label>Orientación de Impresión</label>
-            <div class="segmented-radio" id="orientation-group">
+            <span id="orientation-label" class="control-label" style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary,#94a3b8);margin-bottom:6px;">Orientación de Impresión</span>
+            <div class="segmented-radio" id="orientation-group" role="group" aria-labelledby="orientation-label">
               <button type="button" class="radio-pill active" data-orientation="xy_flat">
                 XY Plano
                 <small>Máx. rigidez</small>
@@ -963,7 +964,7 @@
             </svg>
             <span>Corte X</span>
           </button>
-          <input type="range" id="section-cut-slider" min="0" max="100" step="1" value="50" disabled />
+          <input type="range" id="section-cut-slider" min="0" max="100" step="1" value="50" aria-label="Posición del plano de corte en eje X" disabled />
           <span class="readout" id="val-section-cut">50%</span>
         </div>
 

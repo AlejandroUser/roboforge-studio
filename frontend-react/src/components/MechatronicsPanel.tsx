@@ -1011,8 +1011,16 @@ export const MechatronicsPanel: React.FC<MechatronicsPanelProps> = ({
 
       {/* Fullscreen Circuit Schematic Modal */}
       {showSvgModal && circuitSvgUrl && (
-        <div className="svg-modal-backdrop" onClick={() => setShowSvgModal(false)}>
-          <div className="svg-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="svg-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Esquemático Eléctrico y Arnés"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowSvgModal(false);
+          }}
+        >
+          <div className="svg-modal-card">
             <div className="pareto-head">
               <strong>
                 Esquemático Eléctrico &amp; Arnés (

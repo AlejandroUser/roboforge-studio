@@ -67,8 +67,16 @@ export const ArmDatabaseModal: React.FC<ArmDatabaseModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="svg-modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Base de Datos de Brazos Robóticos">
-      <div className="arm-db-modal-card" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="svg-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Base de Datos de Brazos Robóticos"
+    >
+      <div className="arm-db-modal-card">
         <div className="arm-db-head">
           <div>
             <h3>📚 Base de Datos de Brazos Robóticos Reales ({arms.length})</h3>

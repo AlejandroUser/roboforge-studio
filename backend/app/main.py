@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import tempfile
@@ -240,6 +241,22 @@ def get_presets() -> dict[str, Any]:
     return load_presets()
 
 
+def _analyze_step_bytes(content: bytes, ext: str, filename: str) -> StepReferenceAnalysis:
+    """Write uploaded STEP bytes to a temporary file and run geometry analysis in a worker thread."""
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        return analyze_step_file(tmp_path, filename)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 @app.post("/api/analyze-step", response_model=StepReferenceAnalysis)
 async def analyze_step_upload(file: UploadFile = File(...)) -> StepReferenceAnalysis:
     filename = file.filename or "referencia.step"
@@ -256,12 +273,8 @@ async def analyze_step_upload(file: UploadFile = File(...)) -> StepReferenceAnal
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="El archivo .STEP excede el límite de 25 MB.")
 
-    tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        return analyze_step_file(tmp_path, filename)
+        return await asyncio.to_thread(_analyze_step_bytes, content, ext, filename)
     except HTTPException:
         raise
     except Exception as exc:
@@ -269,12 +282,6 @@ async def analyze_step_upload(file: UploadFile = File(...)) -> StepReferenceAnal
             status_code=422,
             detail=f"No se pudo analizar la geometría del archivo .STEP: {exc}",
         ) from exc
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
 
 
 def _pick_recommended_variant(variants: list[VariantResult]) -> VariantKind:

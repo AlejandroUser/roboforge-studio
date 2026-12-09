@@ -95,7 +95,7 @@ def _make_airfoil_face(
         v = v_norm * chord_mm * thickness_scale
         # Enforce minimum thickness near trailing edge (u_norm > 0.6)
         if u_norm > 0.65 and abs(v) < 0.5 * te_ratio * chord_mm:
-            v = math.copysign(0.5 * te_ratio * chord_mm, v if v != 0.0 else 1.0)
+            v = math.copysign(0.5 * te_ratio * chord_mm, 1.0 if math.isclose(v, 0.0, abs_tol=1e-12) else v)
 
         # Rotate around aerodynamic center (0, 0) by pitch angle beta
         # For CCW (+Z spin), leading edge (u < 0) faces +Y and pitches UP (+Z)

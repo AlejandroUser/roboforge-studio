@@ -31,8 +31,8 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
 
     # Extract numeric quantities with units
     payload_g = 350.0
-    m_kg = re.search(r"(\d+(?:[.,]\d+)?)\s*kg", low)
-    m_g = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:g|gr|gramos)\b", low)
+    m_kg = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}kg", low)
+    m_g = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:g|gr|gramos)\b", low)
     if m_kg:
         payload_g = float(m_kg.group(1).replace(",", ".")) * 1000.0
     elif m_g:
@@ -44,26 +44,26 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     )
 
     altitude_m = 1500.0
-    m_alt = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:m|metros)\s*(?:de\s*)?(?:alt|msnm|asl|monta)", low)
+    m_alt = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:m|metros)\s{0,4}(?:de\s{0,4})?(?:alt|msnm|asl|monta)", low)
     if not m_alt:
-        m_alt = re.search(r"(?:a|altitud|altura|volar\s+a)\s*(?:de\s*)?(\d+(?:[.,]\d+)?)\s*(?:m|metros)\b", low)
+        m_alt = re.search(r"(?:a|altitud|altura|volar\s{1,4}a)\s{0,4}(?:de\s{0,4})?(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:m|metros)\b", low)
     if m_alt and not has_underwater_kw:
         altitude_m = float(m_alt.group(1).replace(",", "."))
 
     depth_m = 0.0
-    m_dep = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:m|metros)\s*(?:de\s*)?(?:profund|bajo|agua|mar\b)", low)
+    m_dep = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:m|metros)\s{0,4}(?:de\s{0,4})?(?:profund|bajo|agua|mar\b)", low)
     if not m_dep and (has_underwater_kw or bool(re.search(r"\bmar\b", low))):
-        m_dep = re.search(r"(\d+(?:[.,]\d+)?)\s*m\b", low)
+        m_dep = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}m\b", low)
     if m_dep:
         depth_m = float(m_dep.group(1).replace(",", "."))
 
     range_km = 0.0
-    m_km = re.search(r"(\d+(?:[.,]\d+)?)\s*km\b", low)
+    m_km = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}km\b", low)
     if m_km:
         range_km = float(m_km.group(1).replace(",", "."))
 
     endurance_min = 0.0
-    m_min = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:min|minutos)\b", low)
+    m_min = re.search(r"(\d{1,8}(?:[.,]\d{1,4})?)\s{0,4}(?:min|minutos)\b", low)
     if m_min:
         endurance_min = float(m_min.group(1).replace(",", "."))
 
@@ -394,7 +394,10 @@ def solve_mission_prompt(
     design_hash = hashlib.sha256(
         json.dumps({"mission": True, "f": family, "p": preset_id, "m": mat_id, "cfg": params}, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
-    out_dir = export_root / design_hash
+    base_root = Path(export_root).resolve()
+    out_dir = (base_root / design_hash).resolve()
+    if not out_dir.is_relative_to(base_root):
+        raise ValueError(f"Invalid export directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if family == "organic_fpv":

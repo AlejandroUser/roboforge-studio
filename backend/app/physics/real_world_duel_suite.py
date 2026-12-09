@@ -786,7 +786,7 @@ def _run_multirotor_mujoco_duel(
             if float(data.qpos[2]) <= 0.08:
                 touchdown_vel_ms = abs(float(data.qvel[2]))
                 break
-    if touchdown_vel_ms == 0.0:
+    if math.isclose(touchdown_vel_ms, 0.0):
         touchdown_vel_ms = abs(float(data.qvel[2]))
 
     # Controllable emergency landing requires: touchdown <= 2.5 m/s, yaw spin < 60 deg/s, tilt < 30 deg
