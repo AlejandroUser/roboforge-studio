@@ -106,6 +106,8 @@ def optimize_workcell(
     export_dir: str | Path | None = None,
     design_hash: str | None = None,
     trajectory_profile: str = "min_jerk",
+    obstacles: list[dict[str, Any]] | None = None,
+    planner: str = "direct",
 ) -> dict[str, Any]:
     """Run baseline MuJoCo sim, optimize layout/phase/cycle, and verify winner in MuJoCo 4.0."""
     t0 = time.perf_counter()
@@ -128,6 +130,8 @@ def optimize_workcell(
         cycle_time_s=cycle_time_s,
         phase_offsets=phase_offsets,
         trajectory_profile=effective_profile,
+        obstacles=obstacles,
+        planner=planner,
         record_frames=True,
         dist_check_stride=16,
     )
@@ -170,6 +174,8 @@ def optimize_workcell(
             cycle_time_s=cy,
             phase_offsets=phases,
             trajectory_profile=effective_profile,
+            obstacles=obstacles,
+            planner=planner,
             record_frames=False,
             dist_check_stride=32,
         )
@@ -263,6 +269,8 @@ def optimize_workcell(
         export_dir=export_dir,
         design_hash=design_hash,
         trajectory_profile=effective_profile,
+        obstacles=obstacles,
+        planner=planner,
         record_frames=True,
         dist_check_stride=16,
     )
