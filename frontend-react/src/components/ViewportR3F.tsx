@@ -607,115 +607,28 @@ function LoadedModel({
     });
   }, [sceneObj, wireframe, xrayMode, meshOpacity, clipPlane, selectedArmNode, hoveredArmPart]);
 
-  // Exploded View (explodePct: 0..100) — radial/axial centroid separation with vertical Y bias for stacked arms
-  useEffect(() => {
-    if (!sceneObj || explodePct === undefined) return;
-    const root = sceneObj.children[0];
-    if (!root) return;
-
-    const targets: THREE.Object3D[] = [];
-    for (const child of root.children) {
-      if (child.name === "__turret_yaw_pivot") {
-        for (const sub of child.children) {
-          targets.push(sub);
-        }
-      } else {
-        targets.push(child);
-      }
-    }
-    const resolvedTargets =
-      targets.length === 1 && !(targets[0] as any).isMesh && targets[0].children.length > 1
-        ? [...targets[0].children]
-        : targets;
-
-    if (resolvedTargets.length === 0) return;
-
-    for (const child of resolvedTargets) {
-      if (!child.userData._origPos) {
-        child.userData._origPos = child.position.clone();
-      }
-    }
-
-    if (explodePct <= 0) {
-      for (const child of resolvedTargets) {
-        const orig = child.userData._origPos as THREE.Vector3 | undefined;
-        if (orig) child.position.copy(orig);
-      }
-      sceneObj.updateMatrixWorld(true);
-      return;
-    }
-
-    const needsDirs = resolvedTargets.some((c) => !c.userData._explodeDir);
-    if (needsDirs) {
-      for (const child of resolvedTargets) {
-        const orig = child.userData._origPos as THREE.Vector3 | undefined;
-        if (orig) child.position.copy(orig);
-      }
-      sceneObj.updateMatrixWorld(true);
-
-      const modelBox = new THREE.Box3().setFromObject(sceneObj);
-      const centroid = new THREE.Vector3();
-      modelBox.getCenter(centroid);
-
-      const parentQuat = new THREE.Quaternion();
-      const invParentQuat = new THREE.Quaternion();
-      const childBox = new THREE.Box3();
-      const childCenter = new THREE.Vector3();
-
-      resolvedTargets.forEach((child, idx) => {
-        childBox.setFromObject(child);
-        if (childBox.isEmpty()) {
-          childCenter.copy(centroid);
-        } else {
-          childBox.getCenter(childCenter);
-        }
-
-        const worldDir = childCenter.clone().sub(centroid);
-        const yDelta = childCenter.y - centroid.y;
-        if (family === "arm") {
-          const stackBias = (idx - (resolvedTargets.length - 1) * 0.5) / Math.max(1, resolvedTargets.length);
-          worldDir.y += yDelta * 0.85 + stackBias * 0.5;
-        } else {
-          worldDir.y += yDelta * 0.35;
-        }
-
-        if (worldDir.lengthSq() < 1e-8) {
-          const angle = idx * 2.3999632;
-          worldDir.set(Math.cos(angle), 0.5 + (idx / Math.max(1, resolvedTargets.length)) * 0.5, Math.sin(angle));
-        }
-        worldDir.normalize();
-
-        if (child.parent) {
-          child.parent.getWorldQuaternion(parentQuat);
-          invParentQuat.copy(parentQuat).invert();
-          worldDir.applyQuaternion(invParentQuat);
-        }
-        child.userData._explodeDir = worldDir.normalize();
-      });
-    }
-
-    const clampedPct = Math.min(100, Math.max(0, explodePct));
-    const dist = (clampedPct / 100) * 0.14;
-    for (const child of resolvedTargets) {
-      const orig = child.userData._origPos as THREE.Vector3 | undefined;
-      const dir = child.userData._explodeDir as THREE.Vector3 | undefined;
-      if (orig && dir) {
-        child.position.copy(orig).addScaledVector(dir, dist);
-      }
-    }
-    sceneObj.updateMatrixWorld(true);
-  }, [sceneObj, explodePct, family]);
-
   // 60 FPS client-side Exploded View (Despiece 3D) for Arm & Multi-Project + Gripper Open/Close
   useEffect(() => {
-    if (!sceneObj || explodePct !== undefined || (family !== "arm" && family !== "projects")) return;
+    if (!sceneObj || (family !== "arm" && family !== "projects")) return;
+    const effectiveExplode = Math.max(explodeFactor, (explodePct ?? 0) / 100);
     const vecMap: Record<string, number[]> = {
       ...FALLBACK_EXPLODE_VECTORS,
       ...(explodeVectors || {}),
     };
     const gripOffsetMm = ((armAngles?.gripperOpenPct ?? 50) / 100) * 14.0;
 
+    // Precompute model centroid and radius once in model units (mm) for fallback radial explode
+    const modelBox = new THREE.Box3().setFromObject(sceneObj);
+    const modelCenter = new THREE.Vector3();
+    const modelSize = new THREE.Vector3();
+    modelBox.getCenter(modelCenter);
+    modelBox.getSize(modelSize);
+    const modelRadius = Math.max(40, modelSize.length() * 0.5);
+
     const displaced = new Set<THREE.Object3D>();
+    const objBox = new THREE.Box3();
+    const objCenter = new THREE.Vector3();
+
     sceneObj.traverse((obj: any) => {
       if (!obj.name || obj.name === "__turret_yaw_pivot" || !obj.userData?.basePosition) return;
       // Avoid double-offsetting a child whose ancestor was already exploded
@@ -736,10 +649,25 @@ function LoadedModel({
         }
       }
 
+      // Fallback radial/axial separation in model units (mm) for unnamed/extra sub-parts
+      if (!vec && obj.isMesh && effectiveExplode > 0) {
+        if (!obj.userData._fallbackExplodeVec) {
+          objBox.setFromObject(obj);
+          if (!objBox.isEmpty()) {
+            objBox.getCenter(objCenter);
+            const dir = objCenter.clone().sub(modelCenter);
+            if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
+            dir.normalize().multiplyScalar(modelRadius * 0.35);
+            obj.userData._fallbackExplodeVec = [dir.x, dir.y, dir.z];
+          }
+        }
+        vec = obj.userData._fallbackExplodeVec;
+      }
+
       const base = obj.userData.basePosition as THREE.Vector3;
-      const ex = vec && vec.length >= 3 ? vec[0] * explodeFactor : 0;
-      const ey = vec && vec.length >= 3 ? vec[1] * explodeFactor : 0;
-      const ez = vec && vec.length >= 3 ? vec[2] * explodeFactor : 0;
+      const ex = vec && vec.length >= 3 ? vec[0] * effectiveExplode : 0;
+      const ey = vec && vec.length >= 3 ? vec[1] * effectiveExplode : 0;
+      const ez = vec && vec.length >= 3 ? vec[2] * effectiveExplode : 0;
 
       let gripY = 0;
       if (lower.includes("gripper_finger_left")) {
@@ -783,9 +711,9 @@ function LoadedModel({
         }
       }
 
-      if (vec || gripY !== 0 || linX !== 0 || linY !== 0 || linZ !== 0) {
+      if (vec || effectiveExplode === 0 || gripY !== 0 || linX !== 0 || linY !== 0 || linZ !== 0) {
         obj.position.set(base.x + ex + linX, base.y + ey + gripY + linY, base.z + ez + linZ);
-        displaced.add(obj);
+        if (vec) displaced.add(obj);
       }
     });
     sceneObj.updateMatrixWorld(true);
@@ -1349,7 +1277,7 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
           preset={props.cameraPreset}
           autoRotate={props.autoRotate}
           family={props.family}
-          explodeFactor={props.explodePct !== undefined ? props.explodePct / 100 : explodeFactor}
+          explodeFactor={Math.max(explodeFactor, (props.explodePct ?? 0) / 100)}
         />
       </Canvas>
 
