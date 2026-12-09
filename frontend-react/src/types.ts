@@ -801,6 +801,29 @@ export interface WorkcellPerArmMetric {
   load_index?: number;
 }
 
+// v30.0: 3D Obstacle Editor & Collision-Free RRT* Motion Planner
+export type WorkcellObstacleKind = "box" | "cylinder" | "safety_fence" | "pallet" | "pillar";
+export type WorkcellPlanner = "direct" | "rrt_star";
+
+export interface WorkcellObstacle {
+  id: string;
+  kind: WorkcellObstacleKind;
+  label: string;
+  pos: [number, number, number];
+  size: [number, number, number];
+  color: string;
+}
+
+export interface WorkcellPlannerMetrics {
+  planner_used: WorkcellPlanner;
+  obstacles_count: number;
+  segments_replanned: number;
+  total_waypoints: number;
+  rrt_elapsed_ms: number;
+  min_obstacle_clearance_mm: number;
+  all_segments_collision_free: boolean;
+}
+
 export interface WorkcellSimResult {
   domain_id: string;
   domain_name: string;
@@ -846,6 +869,10 @@ export interface WorkcellSimResult {
   frames: WorkcellFrame[];
   mjcf_url?: string | null;
   arm_mesh_url?: string | null;
+  planner?: WorkcellPlanner;
+  obstacles?: WorkcellObstacle[];
+  planner_metrics?: WorkcellPlannerMetrics;
+  planned_tcp_paths?: number[][][];
   improvements?: {
     throughput_gain_pct: number;
     clearance_gain_mm: number;

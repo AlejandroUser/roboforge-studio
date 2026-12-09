@@ -62,6 +62,58 @@ from .actuator_thermal_ode import (
     simulate_arm_thermal_600s,
 )
 from .arm_workcell_domains import get_workcell_domain
+from .workcell_rrt_planner import (
+    evaluate_cycle_obstacle_clearance_mm,
+    plan_arm_cycle_rrt_star,
+    sample_tcp_path,
+)
+
+_VALID_OBSTACLE_KINDS = frozenset({"box", "cylinder", "safety_fence", "pallet", "pillar"})
+
+
+def _normalize_obstacles(obstacles: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Normalize obstacle specs (dicts or Pydantic models) into clean plain dicts."""
+    clean: list[dict[str, Any]] = []
+    if not obstacles:
+        return clean
+    for k, raw in enumerate(obstacles[:12]):
+        item = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw)
+        kind = str(item.get("kind", "box")).strip().lower()
+        if kind not in _VALID_OBSTACLE_KINDS:
+            kind = "box"
+        pos_raw = item.get("pos", (0.0, 0.0, 0.0))
+        size_raw = item.get("size", (0.12, 0.12, 0.25))
+        pos = [round(float(pos_raw[0]), 4), round(float(pos_raw[1]), 4), round(float(pos_raw[2]), 4)]
+        size = [
+            round(max(0.02, float(size_raw[0])), 4),
+            round(max(0.02, float(size_raw[1])), 4),
+            round(max(0.02, float(size_raw[2])), 4),
+        ]
+        clean.append(
+            {
+                "id": str(item.get("id") or f"obs_{k + 1}"),
+                "kind": kind,
+                "label": str(item.get("label") or f"Obstacle {k + 1}"),
+                "pos": pos,
+                "size": size,
+                "color": str(item.get("color") or "#f59e0b"),
+            }
+        )
+    return clean
+
+
+def _hex_to_rgba_str(hex_color: str) -> str:
+    """Convert `#RRGGBB` hex color string into MuJoCo RGBA string."""
+    s = str(hex_color or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            r = int(s[0:2], 16) / 255.0
+            g = int(s[2:4], 16) / 255.0
+            b = int(s[4:6], 16) / 255.0
+            return f"{r:.3f} {g:.3f} {b:.3f} 0.92"
+        except ValueError:
+            pass
+    return "0.96 0.62 0.04 0.92"
 
 TURRET_H = 0.08
 EE_OFFSET = 0.065
@@ -234,8 +286,15 @@ def _solve_arm_ik(
     return np.array([q0, q1, q2, q3, q4, q5], dtype=np.float64)
 
 
-def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def build_workcell_mjcf(
+    config: dict[str, Any],
+    obstacles: list[dict[str, Any]] | None = None,
+    planner: str = "direct",
+) -> tuple[str, dict[str, Any]]:
     """Programmatically generate a valid MuJoCo 4.0 MJCF XML + exact geometry metadata."""
+    _ = planner
+    raw_obstacles = obstacles if obstacles is not None else config.get("obstacles")
+    clean_obstacles = _normalize_obstacles(raw_obstacles)
     n_arms = int(config["n_arms"])
     base_poses: list[tuple[float, float, float, float]] = config["base_poses"]
     L1 = float(config["L1"])
@@ -376,6 +435,22 @@ def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             f'    <geom name="station_pad_{i}" type="cylinder" pos="{bx:.4f} {conv_y:.4f} {conv_h + pad_h * 0.5:.4f}" size="{pad_r:.4f} {pad_h * 0.5:.4f}" rgba="0.16 0.62 0.78 0.85" contype="0" conaffinity="0"/>'
         )
 
+    obstacles_xml_parts: list[str] = []
+    for k, obs in enumerate(clean_obstacles):
+        px, py, pz = obs["pos"]
+        sx, sy, sz = obs["size"]
+        obs_rgba = _hex_to_rgba_str(obs["color"])
+        if obs["kind"] in ("cylinder", "pillar"):
+            obs_r = 0.5 * sx
+            obs_hh = 0.5 * sz
+            obstacles_xml_parts.append(
+                f'    <geom name="obstacle_{k}" type="cylinder" pos="{px:.4f} {py:.4f} {pz:.4f}" size="{obs_r:.4f} {obs_hh:.4f}" rgba="{obs_rgba}" contype="{env_bit}" conaffinity="{all_arms_mask}"/>'
+            )
+        else:
+            obstacles_xml_parts.append(
+                f'    <geom name="obstacle_{k}" type="box" pos="{px:.4f} {py:.4f} {pz:.4f}" size="{0.5 * sx:.4f} {0.5 * sy:.4f} {0.5 * sz:.4f}" rgba="{obs_rgba}" contype="{env_bit}" conaffinity="{all_arms_mask}"/>'
+            )
+
     wp_hx, wp_hy, wp_hz = wp_size[0] * 0.5, wp_size[1] * 0.5, wp_size[2] * 0.5
     wp_init_x = xs[0] - 0.10
     wp_init_z = conv_h + wp_hz + 0.005
@@ -389,6 +464,7 @@ def build_workcell_mjcf(config: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     <geom name="conveyor_leg_l" type="box" pos="{-conv_half_x + 0.08:.4f} {conv_y:.4f} {(conv_h - conv_thick) * 0.5:.4f}" size="0.04 {conv_half_y * 0.85:.4f} {(conv_h - conv_thick) * 0.5:.4f}" rgba="0.12 0.15 0.20 1" contype="0" conaffinity="0"/>
     <geom name="conveyor_leg_r" type="box" pos="{conv_half_x - 0.08:.4f} {conv_y:.4f} {(conv_h - conv_thick) * 0.5:.4f}" size="0.04 {conv_half_y * 0.85:.4f} {(conv_h - conv_thick) * 0.5:.4f}" rgba="0.12 0.15 0.20 1" contype="0" conaffinity="0"/>
 {chr(10).join(pads_xml_parts)}
+{chr(10).join(obstacles_xml_parts)}
     <body name="workpiece" mocap="true" pos="{wp_init_x:.4f} {conv_y:.4f} {wp_init_z:.4f}">
       <geom name="workpiece_geom" type="box" size="{wp_hx:.4f} {wp_hy:.4f} {wp_hz:.4f}" rgba="0.98 0.78 0.20 1" contype="0" conaffinity="0"/>
     </body>
@@ -640,6 +716,8 @@ def run_workcell_mujoco_sim(
     record_frames: bool = True,
     dist_check_stride: int = 10,
     conveyor_height_override_m: float | None = None,
+    obstacles: list[dict[str, Any]] | None = None,
+    planner: str = "direct",
 ) -> dict[str, Any]:
     """Compile and execute a real MuJoCo 4.0.1 closed-loop workcell simulation."""
     if mujoco is None:
@@ -655,6 +733,12 @@ def run_workcell_mujoco_sim(
         if str(trajectory_profile).strip().lower() == "ruckig_scurve"
         else "min_jerk"
     )
+    effective_planner = (
+        "rrt_star"
+        if str(planner).strip().lower() == "rrt_star"
+        else "direct"
+    )
+    clean_obstacles = _normalize_obstacles(obstacles)
 
     eff_payload = float(payload_kg) if payload_kg is not None else float(domain["payload_kg"])
     eff_spacing = float(base_spacing_m) if base_spacing_m is not None else float(domain["default_spacing_m"])
@@ -692,7 +776,7 @@ def run_workcell_mujoco_sim(
         "workpiece_size_m": domain["workpiece_size_m"],
     }
 
-    mjcf_xml, geom_info = build_workcell_mjcf(config)
+    mjcf_xml, geom_info = build_workcell_mjcf(config, obstacles=clean_obstacles, planner=effective_planner)
     dims = geom_info["dims"]
     conveyor_meta = geom_info["conveyor_meta"]
 
@@ -766,6 +850,12 @@ def run_workcell_mujoco_sim(
 
     conveyor_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "conveyor_belt"))
     floor_gid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor"))
+    obstacle_gids: set[int] = set()
+    for k in range(len(clean_obstacles)):
+        ogid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"obstacle_{k}"))
+        if ogid >= 0:
+            obstacle_gids.add(ogid)
+    env_gids = {conveyor_gid, floor_gid} | obstacle_gids
     wp_body_id = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "workpiece"))
     wp_mocap_id = int(model.body_mocapid[wp_body_id])
 
@@ -785,6 +875,8 @@ def run_workcell_mujoco_sim(
                 env_pairs.append((g1, conveyor_gid))
             if floor_gid >= 0:
                 env_pairs.append((g1, floor_gid))
+            for ogid in sorted(obstacle_gids):
+                env_pairs.append((g1, ogid))
 
     # W-02 + W-08: Exact analytical IK waypoints per station (using nominal conveyor height so
     # an intentional conveyor_height_override_m tests real collision detection!)
@@ -798,6 +890,67 @@ def run_workcell_mujoco_sim(
         ik_conv_meta,
         domain["workpiece_size_m"],
     )
+
+    # v30.0: Optional 6-DOF Goal-Biased RRT* obstacle avoidance & 3D TCP path visualization
+    planned_tcp_paths: list[list[list[float]]] = []
+    if clean_obstacles:
+        if effective_planner == "rrt_star":
+            total_replanned = 0
+            all_free = True
+            total_rrt_ms = 0.0
+            min_obs_clr = 999.0
+            for i in range(n_arms):
+                plan_res = plan_arm_cycle_rrt_star(
+                    arm_waypoints[i],
+                    base_poses[i],
+                    dims,
+                    clean_obstacles,
+                    conveyor=conveyor_meta,
+                    seed=42 + i * 17,
+                )
+                arm_waypoints[i] = plan_res["waypoints_q"]
+                total_replanned += int(plan_res["segments_replanned"])
+                all_free = all_free and bool(plan_res["all_segments_collision_free"])
+                total_rrt_ms += float(plan_res["rrt_elapsed_ms"])
+                min_obs_clr = min(min_obs_clr, float(plan_res["min_obstacle_clearance_mm"]))
+                planned_tcp_paths.append(plan_res["planned_tcp_path"])
+            planner_metrics: dict[str, Any] = {
+                "planner": "rrt_star",
+                "planner_used": "rrt_star",
+                "obstacles_count": len(clean_obstacles),
+                "segments_replanned": total_replanned,
+                "all_segments_collision_free": all_free,
+                "rrt_elapsed_ms": round(total_rrt_ms, 2),
+                "min_obstacle_clearance_mm": round(min_obs_clr, 1),
+                "total_waypoints": sum(int(w.shape[0]) for w in arm_waypoints),
+            }
+        else:
+            min_obs_clr = 999.0
+            for i in range(n_arms):
+                planned_tcp_paths.append(sample_tcp_path(arm_waypoints[i], base_poses[i], dims, n_points=48))
+                clr_i = evaluate_cycle_obstacle_clearance_mm(arm_waypoints[i], base_poses[i], dims, clean_obstacles)
+                min_obs_clr = min(min_obs_clr, clr_i)
+            planner_metrics = {
+                "planner": "direct",
+                "planner_used": "direct",
+                "obstacles_count": len(clean_obstacles),
+                "segments_replanned": 0,
+                "all_segments_collision_free": bool(min_obs_clr > 1.0),
+                "rrt_elapsed_ms": 0.0,
+                "min_obstacle_clearance_mm": round(min_obs_clr, 1),
+                "total_waypoints": sum(int(w.shape[0]) for w in arm_waypoints),
+            }
+    else:
+        planner_metrics = {
+            "planner": effective_planner,
+            "planner_used": effective_planner,
+            "obstacles_count": 0,
+            "segments_replanned": 0,
+            "all_segments_collision_free": True,
+            "rrt_elapsed_ms": 0.0,
+            "min_obstacle_clearance_mm": None,
+            "total_waypoints": sum(int(w.shape[0]) for w in arm_waypoints),
+        }
 
     # W-04: Computed-torque feedforward gains (critically damped wn = 28..32 rad/s)
     rated_torque = float(domain["rated_joint_torque_nm"])
@@ -995,7 +1148,7 @@ def run_workcell_mujoco_sim(
                     last_collision_step = step
                     min_interarm_dist_m = 0.0
                     break
-                if (a1 >= 0 and g2 in (conveyor_gid, floor_gid)) or (a2 >= 0 and g1 in (conveyor_gid, floor_gid)):
+                if (a1 >= 0 and g2 in env_gids) or (a2 >= 0 and g1 in env_gids):
                     collision_events += 1
                     last_collision_step = step
                     min_env_dist_m = 0.0
@@ -1302,4 +1455,8 @@ def run_workcell_mujoco_sim(
         "arms_meta": arms_meta,
         "frames": frames,
         "mjcf_url": mjcf_url,
+        "planner": effective_planner,
+        "obstacles": clean_obstacles,
+        "planner_metrics": planner_metrics,
+        "planned_tcp_paths": planned_tcp_paths,
     }

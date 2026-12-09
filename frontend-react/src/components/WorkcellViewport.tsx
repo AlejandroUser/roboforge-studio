@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
-import { Line, OrbitControls } from "@react-three/drei";
+import { Line, OrbitControls, TransformControls } from "@react-three/drei";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
@@ -54,6 +54,28 @@ export interface WorkcellFrame {
   d_min_mm: number;
   d_env_mm?: number;
   min_pair_pts?: [[number, number, number], [number, number, number]] | null;
+}
+
+export interface ViewportObstacle {
+  id: string;
+  kind: "box" | "cylinder" | "safety_fence" | "pallet" | "pillar";
+  label: string;
+  pos: [number, number, number];
+  size: [number, number, number];
+  color: string;
+}
+
+function mujocoToThreePos(pos: readonly [number, number, number]): [number, number, number] {
+  return [pos[0], pos[2], -pos[1]];
+}
+
+function roundCoord(v: number): number {
+  const rounded = Math.round(v * 10000) / 10000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function threeToMujocoPos(x: number, y: number, z: number): [number, number, number] {
+  return [roundCoord(x), roundCoord(-z), roundCoord(y)];
 }
 
 const ARM_COLORS = ["#0ea5e9", "#22c55e", "#f59e0b", "#a855f7"];
@@ -631,6 +653,264 @@ const CameraAutoFrame: React.FC<{
   return null;
 };
 
+const IndustrialObstacleMesh: React.FC<{
+  obstacle: ViewportObstacle;
+  selected: boolean;
+  measureMode: boolean;
+  isDraggingRef: React.MutableRefObject<boolean>;
+  onSelect?: (id: string) => void;
+  onRegisterGroup: (id: string, group: THREE.Group | null) => void;
+}> = ({ obstacle, selected, measureMode, isDraggingRef, onSelect, onRegisterGroup }) => {
+  const groupRef = useRef<THREE.Group | null>(null);
+  const latestPosRef = useRef(obstacle.pos);
+  latestPosRef.current = obstacle.pos;
+
+  const setGroupRef = useCallback(
+    (node: THREE.Group | null) => {
+      groupRef.current = node;
+      if (node) {
+        const [tx, ty, tz] = mujocoToThreePos(latestPosRef.current);
+        node.position.set(tx, ty, tz);
+      }
+      onRegisterGroup(obstacle.id, node);
+    },
+    [obstacle.id, onRegisterGroup]
+  );
+
+  useEffect(() => {
+    if (groupRef.current && !(selected && isDraggingRef.current)) {
+      const [tx, ty, tz] = mujocoToThreePos(obstacle.pos);
+      groupRef.current.position.set(tx, ty, tz);
+    }
+  }, [obstacle.pos, selected, isDraggingRef]);
+
+  const handleClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      if (measureMode) return;
+      e.stopPropagation();
+      onSelect?.(obstacle.id);
+    },
+    [measureMode, onSelect, obstacle.id]
+  );
+
+  const sx = Math.max(0.02, obstacle.size[0]);
+  const sy = Math.max(0.02, obstacle.size[1]);
+  const sz = Math.max(0.02, obstacle.size[2]);
+  const baseColor = obstacle.color || "#eab308";
+  const selEmissive = selected ? "#38bdf8" : "#000000";
+  const selEmissiveIntensity = selected ? 0.3 : 0;
+
+  if (obstacle.kind === "pillar" || obstacle.kind === "cylinder") {
+    const radius = Math.max(sx, sy) * 0.5;
+    const collarH = Math.min(0.04, sz * 0.12);
+    const bandH = Math.min(0.045, sz * 0.1);
+    const showMidBands = sz >= 0.22;
+
+    return (
+      <group ref={setGroupRef} onClick={handleClick}>
+        <mesh castShadow receiveShadow>
+          <cylinderGeometry args={[radius, radius, sz, 28]} />
+          <meshStandardMaterial
+            color={baseColor}
+            metalness={0.35}
+            roughness={0.44}
+            emissive={selEmissive}
+            emissiveIntensity={selEmissiveIntensity}
+          />
+        </mesh>
+        {/* Top & bottom industrial charcoal collars */}
+        <mesh position={[0, sz * 0.5 - collarH * 0.5, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[radius * 1.04, radius * 1.04, collarH, 28]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.68} roughness={0.34} />
+        </mesh>
+        <mesh position={[0, -sz * 0.5 + collarH * 0.5, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[radius * 1.05, radius * 1.06, collarH, 28]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.68} roughness={0.34} />
+        </mesh>
+        {/* High-visibility safety-yellow / charcoal hazard bands */}
+        {showMidBands && (
+          <>
+            <mesh position={[0, sz * 0.16, 0]} userData={{ skipCadEdges: true }}>
+              <cylinderGeometry args={[radius * 1.018, radius * 1.018, bandH, 28]} />
+              <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.48} />
+            </mesh>
+            <mesh position={[0, 0, 0]} userData={{ skipCadEdges: true }}>
+              <cylinderGeometry args={[radius * 1.022, radius * 1.022, bandH, 28]} />
+              <meshStandardMaterial color="#facc15" metalness={0.2} roughness={0.42} />
+            </mesh>
+            <mesh position={[0, -sz * 0.16, 0]} userData={{ skipCadEdges: true }}>
+              <cylinderGeometry args={[radius * 1.018, radius * 1.018, bandH, 28]} />
+              <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.48} />
+            </mesh>
+          </>
+        )}
+        {selected && (
+          <mesh
+            position={[0, -sz * 0.5 + 0.005, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            userData={{ skipCadEdges: true, skipMeasure: true }}
+            raycast={() => {}}
+          >
+            <ringGeometry args={[radius * 1.15, radius * 1.32, 32]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.85} side={THREE.DoubleSide} />
+          </mesh>
+        )}
+      </group>
+    );
+  }
+
+  if (obstacle.kind === "safety_fence") {
+    const alongX = sx >= sy;
+    const span = alongX ? sx : sy;
+    const thick = Math.max(0.025, Math.min(alongX ? sy : sx, 0.09));
+    const postW = Math.max(0.03, Math.min(0.055, thick));
+    const railH = Math.min(0.04, sz * 0.09);
+    const panelW = Math.max(0.02, span - postW);
+    const panelH = Math.max(0.02, sz - railH * 2);
+    const panelThick = Math.max(0.012, postW * 0.36);
+    const postOffsets = span > 1.1 ? [-span * 0.5 + postW * 0.5, 0, span * 0.5 - postW * 0.5] : [-span * 0.5 + postW * 0.5, span * 0.5 - postW * 0.5];
+
+    return (
+      <group ref={setGroupRef} onClick={handleClick}>
+        <group rotation={[0, alongX ? 0 : Math.PI / 2, 0]}>
+          {/* Dark steel vertical frame posts */}
+          {postOffsets.map((px, idx) => (
+            <mesh key={`post_${idx}`} position={[px, 0, 0]} castShadow receiveShadow>
+              <boxGeometry args={[postW, sz, postW]} />
+              <meshStandardMaterial
+                color="#1e293b"
+                metalness={0.7}
+                roughness={0.34}
+                emissive={selEmissive}
+                emissiveIntensity={selected ? 0.25 : 0}
+              />
+            </mesh>
+          ))}
+          {/* Top & bottom steel horizontal rails */}
+          <mesh position={[0, sz * 0.5 - railH * 0.5, 0]} castShadow receiveShadow>
+            <boxGeometry args={[span, railH, postW]} />
+            <meshStandardMaterial
+              color="#1e293b"
+              metalness={0.7}
+              roughness={0.34}
+              emissive={selEmissive}
+              emissiveIntensity={selected ? 0.25 : 0}
+            />
+          </mesh>
+          <mesh position={[0, -sz * 0.5 + railH * 0.5, 0]} castShadow receiveShadow>
+            <boxGeometry args={[span, railH, postW]} />
+            <meshStandardMaterial
+              color="#1e293b"
+              metalness={0.7}
+              roughness={0.34}
+              emissive={selEmissive}
+              emissiveIntensity={selected ? 0.25 : 0}
+            />
+          </mesh>
+          {/* Translucent yellow-tinted protective barrier panel */}
+          <mesh userData={{ skipCadEdges: true }}>
+            <boxGeometry args={[panelW, panelH, panelThick]} />
+            <meshStandardMaterial
+              color={baseColor}
+              transparent
+              opacity={selected ? 0.44 : 0.3}
+              roughness={0.22}
+              metalness={0.08}
+              emissive={selected ? "#38bdf8" : baseColor}
+              emissiveIntensity={selected ? 0.26 : 0.08}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      </group>
+    );
+  }
+
+  // "pallet" | "box": industrial crate/pallet with matte/satin finish and emissive rim when selected
+  const isPallet = obstacle.kind === "pallet" && sz >= 0.08;
+  const runnerH = isPallet ? Math.min(0.035, sz * 0.28) : 0;
+
+  return (
+    <group ref={setGroupRef} onClick={handleClick}>
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[sx, sz, sy]} />
+        <meshStandardMaterial
+          color={baseColor}
+          metalness={0.18}
+          roughness={0.56}
+          emissive={selEmissive}
+          emissiveIntensity={selEmissiveIntensity}
+        />
+      </mesh>
+      {isPallet && (
+        <>
+          <mesh position={[0, -sz * 0.5 + runnerH * 0.5, -sy * 0.34]} castShadow receiveShadow userData={{ skipCadEdges: true }}>
+            <boxGeometry args={[sx * 1.004, runnerH, Math.min(0.07, sy * 0.16)]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.35} roughness={0.62} />
+          </mesh>
+          <mesh position={[0, -sz * 0.5 + runnerH * 0.5, sy * 0.34]} castShadow receiveShadow userData={{ skipCadEdges: true }}>
+            <boxGeometry args={[sx * 1.004, runnerH, Math.min(0.07, sy * 0.16)]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.35} roughness={0.62} />
+          </mesh>
+        </>
+      )}
+      {selected && (
+        <mesh userData={{ skipCadEdges: true, skipMeasure: true }} raycast={() => {}}>
+          <boxGeometry args={[sx + 0.014, sz + 0.014, sy + 0.014]} />
+          <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.8} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const PlannedTcpPathLines: React.FC<{
+  paths?: number[][][];
+  collisionEvents?: number;
+}> = ({ paths, collisionEvents = 0 }) => {
+  const convertedPaths = useMemo(() => {
+    if (!paths || paths.length === 0) return [];
+    const result: [number, number, number][][] = [];
+    for (const armPath of paths) {
+      if (!Array.isArray(armPath) || armPath.length < 2) continue;
+      const pts: [number, number, number][] = [];
+      for (const pt of armPath) {
+        if (
+          Array.isArray(pt) &&
+          pt.length >= 3 &&
+          Number.isFinite(pt[0]) &&
+          Number.isFinite(pt[1]) &&
+          Number.isFinite(pt[2])
+        ) {
+          pts.push(mujocoToThreePos([pt[0], pt[1], pt[2]]));
+        }
+      }
+      if (pts.length >= 2) {
+        result.push(pts);
+      }
+    }
+    return result;
+  }, [paths]);
+
+  if (convertedPaths.length === 0) return null;
+  const lineColor = collisionEvents > 0 ? "#ef4444" : "#10b981";
+
+  return (
+    <>
+      {convertedPaths.map((pts, idx) => (
+        <Line
+          key={`tcp_path_${idx}`}
+          points={pts}
+          color={lineColor}
+          lineWidth={2.5}
+          transparent
+          opacity={0.92}
+        />
+      ))}
+    </>
+  );
+};
+
 const WorkcellSceneContent: React.FC<{
   armsMeta: WorkcellArmMeta[];
   frames: WorkcellFrame[];
@@ -651,6 +931,12 @@ const WorkcellSceneContent: React.FC<{
   cameraPreset?: WorkcellCameraPreset | null;
   cameraPresetNonce?: number;
   onLiveStats?: (t: number, dMinMm: number, frameIdx: number) => void;
+  obstacles?: ViewportObstacle[];
+  selectedObstacleId?: string | null;
+  onSelectObstacle?: (id: string | null) => void;
+  onMoveObstacle?: (id: string, pos: [number, number, number]) => void;
+  plannedTcpPaths?: number[][][];
+  collisionEvents?: number;
 }> = ({
   armsMeta,
   frames,
@@ -671,6 +957,12 @@ const WorkcellSceneContent: React.FC<{
   cameraPreset,
   cameraPresetNonce,
   onLiveStats,
+  obstacles,
+  selectedObstacleId,
+  onSelectObstacle,
+  onMoveObstacle,
+  plannedTcpPaths,
+  collisionEvents,
 }) => {
   const { gl } = useThree();
   const cadGroupRef = useRef<THREE.Group>(null);
@@ -687,6 +979,100 @@ const WorkcellSceneContent: React.FC<{
   const [laserPts, setLaserPts] = useState<[[number, number, number], [number, number, number]] | null>(null);
   const [laserColor, setLaserColor] = useState<string>("#22c55e");
   const [cadTemplates, setCadTemplates] = useState<CadArmTemplates | null>(null);
+  const obstacleGroupsRef = useRef<Map<string, THREE.Group>>(new Map());
+  const [groupRegistryTick, setGroupRegistryTick] = useState(0);
+  const isDraggingObstacleRef = useRef<boolean>(false);
+  const lastDragReportRef = useRef<number>(0);
+
+  const obstacleGeometryKey = useMemo(
+    () => (obstacles ?? []).map((o) => `${o.id}:${o.kind}:${o.size.join(",")}`).join("|"),
+    [obstacles]
+  );
+
+  const handleRegisterObstacleGroup = useCallback((id: string, group: THREE.Group | null) => {
+    const map = obstacleGroupsRef.current;
+    if (group) {
+      if (map.get(id) !== group) {
+        map.set(id, group);
+        setGroupRegistryTick((t) => t + 1);
+      }
+    } else if (map.has(id)) {
+      map.delete(id);
+      setGroupRegistryTick((t) => t + 1);
+    }
+  }, []);
+
+  const selectedObstacle = useMemo(
+    () => (selectedObstacleId && obstacles ? obstacles.find((o) => o.id === selectedObstacleId) ?? null : null),
+    [obstacles, selectedObstacleId]
+  );
+
+  const selectedObstacleGroup = useMemo(() => {
+    if (!selectedObstacleId) return null;
+    void groupRegistryTick;
+    return obstacleGroupsRef.current.get(selectedObstacleId) ?? null;
+  }, [selectedObstacleId, groupRegistryTick]);
+
+  const emitClampedObstaclePos = useCallback(
+    (force: boolean) => {
+      if (!selectedObstacle || !selectedObstacleGroup || !onMoveObstacle) return;
+      const minY = Math.max(0.01, selectedObstacle.size[2] * 0.5);
+      if (selectedObstacleGroup.position.y < minY) {
+        selectedObstacleGroup.position.y = minY;
+      }
+      const now = performance.now();
+      if (!force && now - lastDragReportRef.current < 80) return;
+      lastDragReportRef.current = now;
+      const clampedY = Math.max(minY, selectedObstacleGroup.position.y);
+      const nextPos = threeToMujocoPos(
+        selectedObstacleGroup.position.x,
+        clampedY,
+        selectedObstacleGroup.position.z
+      );
+      onMoveObstacle(selectedObstacle.id, nextPos);
+    },
+    [selectedObstacle, selectedObstacleGroup, onMoveObstacle]
+  );
+
+  const handleTransformMouseDown = useCallback(() => {
+    isDraggingObstacleRef.current = true;
+    if (orbitRef.current) {
+      orbitRef.current.enabled = false;
+    }
+  }, []);
+
+  const handleTransformMouseUp = useCallback(() => {
+    isDraggingObstacleRef.current = false;
+    if (orbitRef.current) {
+      orbitRef.current.enabled = true;
+    }
+    emitClampedObstaclePos(true);
+  }, [emitClampedObstaclePos]);
+
+  const handleTransformObjectChange = useCallback(() => {
+    emitClampedObstaclePos(false);
+  }, [emitClampedObstaclePos]);
+
+  // Safety cleanup: always restore OrbitControls if selection clears or unmounts mid-drag
+  useEffect(() => {
+    return () => {
+      if (isDraggingObstacleRef.current) {
+        isDraggingObstacleRef.current = false;
+        if (orbitRef.current) {
+          orbitRef.current.enabled = true;
+        }
+      }
+    };
+  }, [selectedObstacleId]);
+
+  const handleFloorClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      if (measureMode || isDraggingObstacleRef.current) return;
+      if (e.delta > 4) return;
+      onSelectObstacle?.(null);
+    },
+    [measureMode, onSelectObstacle]
+  );
 
   useEffect(() => {
     if (!armMeshUrl) {
@@ -736,7 +1122,7 @@ const WorkcellSceneContent: React.FC<{
     return () => {
       disposeWorkcellCadEdges(group);
     };
-  }, [showCadEdges, cadTemplates, armsMeta, conveyor]);
+  }, [showCadEdges, cadTemplates, armsMeta, conveyor, obstacleGeometryKey]);
 
   // X-Ray translucent inspection mode on arm meshes with clean material restoration
   useEffect(() => {
@@ -823,7 +1209,7 @@ const WorkcellSceneContent: React.FC<{
         gl.localClippingEnabled = false;
       }
     };
-  }, [sectionClip?.enabled, cadTemplates, armsMeta, conveyor, gl]);
+  }, [sectionClip?.enabled, cadTemplates, armsMeta, conveyor, obstacleGeometryKey, gl]);
 
   const duration = useMemo(() => {
     if (!frames.length) return 1.0;
@@ -986,6 +1372,17 @@ const WorkcellSceneContent: React.FC<{
         showViewcube={true}
       />
 
+      {/* Invisible floor click catcher to deselect obstacles when clicking empty floor */}
+      <mesh
+        position={[0, -0.002, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        onClick={handleFloorClick}
+        userData={{ skipCadEdges: true, skipMeasure: true }}
+      >
+        <planeGeometry args={[gridExtent * 2, gridExtent * 2]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+
       <group ref={cadGroupRef} onClick={handleCadClick}>
       {/* Shared Industrial Conveyor Belt (exact MJCF position & dimensions) */}
       <mesh position={[convGeom.convX, convGeom.convZ, -convGeom.convY]} receiveShadow castShadow>
@@ -1070,7 +1467,39 @@ const WorkcellSceneContent: React.FC<{
           />
         ))}
       </group>
+
+      {/* Industrial 3D Obstacles (Pillars, Safety Fences, Pallets, Crates) */}
+      {obstacles && obstacles.length > 0 && (
+        <group>
+          {obstacles.map((obs) => (
+            <IndustrialObstacleMesh
+              key={obs.id}
+              obstacle={obs}
+              selected={obs.id === selectedObstacleId}
+              measureMode={measureMode}
+              isDraggingRef={isDraggingObstacleRef}
+              onSelect={onSelectObstacle}
+              onRegisterGroup={handleRegisterObstacleGroup}
+            />
+          ))}
+        </group>
+      )}
       </group>
+
+      {/* Interactive 3D TransformControls Gizmo for Selected Obstacle */}
+      {selectedObstacle && selectedObstacleGroup && !measureMode && (
+        <TransformControls
+          object={selectedObstacleGroup}
+          mode="translate"
+          size={0.75}
+          onMouseDown={handleTransformMouseDown}
+          onMouseUp={handleTransformMouseUp}
+          onObjectChange={handleTransformObjectChange}
+        />
+      )}
+
+      {/* 3D Planned TCP Detour Curves (RRT* / Collision-Free Trajectories) */}
+      <PlannedTcpPathLines paths={plannedTcpPaths} collisionEvents={collisionEvents} />
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
       {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03 * convGeom.cellScale} gapSize={0.02 * convGeom.cellScale} />}
@@ -1115,6 +1544,12 @@ export interface WorkcellViewportProps {
   onSpeedChange?: (speed: number) => void;
   cameraPreset?: WorkcellCameraPreset | null;
   cameraPresetNonce?: number;
+  obstacles?: ViewportObstacle[];
+  selectedObstacleId?: string | null;
+  onSelectObstacle?: (id: string | null) => void;
+  onMoveObstacle?: (id: string, pos: [number, number, number]) => void;
+  plannedTcpPaths?: number[][][];
+  collisionEvents?: number;
 }
 
 export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
@@ -1138,6 +1573,12 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
   onSpeedChange,
   cameraPreset = null,
   cameraPresetNonce = 0,
+  obstacles,
+  selectedObstacleId = null,
+  onSelectObstacle,
+  onMoveObstacle,
+  plannedTcpPaths,
+  collisionEvents = 0,
 }) => {
   const [liveT, setLiveT] = useState(0);
   const [liveD, setLiveD] = useState(0);
@@ -1268,7 +1709,15 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
         </div>
       )}
 
-      <Canvas shadows camera={{ position: [1.65, 1.35, 1.85], fov: 42 }}>
+      <Canvas
+        shadows
+        camera={{ position: [1.65, 1.35, 1.85], fov: 42 }}
+        onPointerMissed={() => {
+          if (!measureMode) {
+            onSelectObstacle?.(null);
+          }
+        }}
+      >
         <WorkcellSceneContent
           armsMeta={armsMeta}
           frames={frames}
@@ -1289,6 +1738,12 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
           cameraPreset={cameraPreset}
           cameraPresetNonce={cameraPresetNonce}
           onLiveStats={handleLiveStats}
+          obstacles={obstacles}
+          selectedObstacleId={selectedObstacleId}
+          onSelectObstacle={onSelectObstacle}
+          onMoveObstacle={onMoveObstacle}
+          plannedTcpPaths={plannedTcpPaths}
+          collisionEvents={collisionEvents}
         />
       </Canvas>
 

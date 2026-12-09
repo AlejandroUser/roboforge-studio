@@ -46,7 +46,11 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 export type {
   WorkcellDomain,
   WorkcellDomainInfo,
+  WorkcellObstacle,
+  WorkcellObstacleKind,
   WorkcellPerArmMetric,
+  WorkcellPlanner,
+  WorkcellPlannerMetrics,
   WorkcellResult,
   WorkcellSimResult,
   WorkcellThermal600s,
@@ -54,7 +58,7 @@ export type {
   WorkcellTrajectoryProfile,
 } from "./components/WorkcellStudioPanel";
 export type { WorkcellFrame } from "./components/WorkcellViewport";
-import type { WorkcellTrajectoryProfile } from "./types";
+import type { WorkcellObstacle, WorkcellPlanner, WorkcellTrajectoryProfile } from "./types";
 
 export interface WorkcellSimulatePayload {
   domain_id: string;
@@ -65,6 +69,8 @@ export interface WorkcellSimulatePayload {
   cycle_time_s?: number;
   link_style?: string;
   trajectory_profile?: WorkcellTrajectoryProfile;
+  obstacles?: WorkcellObstacle[];
+  planner?: WorkcellPlanner;
 }
 
 export async function exportWorkcellRos2Zip(payload: WorkcellSimulatePayload): Promise<Blob> {

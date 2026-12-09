@@ -43,6 +43,26 @@ WorkcellTrajectoryProfile = Literal[
     "min_jerk",
     "ruckig_scurve",
 ]
+WorkcellObstacleKind = Literal[
+    "box",
+    "cylinder",
+    "safety_fence",
+    "pallet",
+    "pillar",
+]
+WorkcellPlanner = Literal[
+    "direct",
+    "rrt_star",
+]
+
+
+class WorkcellObstacle(BaseModel):
+    id: str = Field(default="obs_1", min_length=1, max_length=64)
+    kind: WorkcellObstacleKind = Field(default="box")
+    label: str = Field(default="Obstacle", max_length=120)
+    pos: tuple[float, float, float]
+    size: tuple[float, float, float]
+    color: str = Field(default="#f59e0b", max_length=32)
 
 
 class WorkcellSimulateRequest(BaseModel):
@@ -57,6 +77,8 @@ class WorkcellSimulateRequest(BaseModel):
     speed_scale: float = Field(default=1.0, ge=0.25, le=2.5)
     link_style: WorkcellLinkStyle = Field(default="auto")
     trajectory_profile: WorkcellTrajectoryProfile = Field(default="min_jerk")
+    obstacles: list[WorkcellObstacle] = Field(default_factory=list, max_length=12)
+    planner: WorkcellPlanner = Field(default="direct")
 
 
 class WorkcellOptimizeRequest(BaseModel):
@@ -69,6 +91,8 @@ class WorkcellOptimizeRequest(BaseModel):
     phase_offsets: list[float] | None = Field(default=None)
     link_style: WorkcellLinkStyle = Field(default="auto")
     trajectory_profile: WorkcellTrajectoryProfile = Field(default="min_jerk")
+    obstacles: list[WorkcellObstacle] = Field(default_factory=list, max_length=12)
+    planner: WorkcellPlanner = Field(default="direct")
 
 
 _WORKCELL_SIM_CACHE_MAX = 16
@@ -86,6 +110,8 @@ _WORKCELL_SIM_KEY_FIELDS = (
     "speed_scale",
     "link_style",
     "trajectory_profile",
+    "obstacles",
+    "planner",
 )
 
 
@@ -234,6 +260,8 @@ def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
             export_dir=export_dir,
             design_hash=design_hash,
             trajectory_profile=req.trajectory_profile,
+            obstacles=[o.model_dump() for o in req.obstacles],
+            planner=req.planner,
         )
         res["arm_mesh_url"] = _prewarm_and_build_arm_mesh_url(
             domain_id=res.get("domain_id", req.domain_id),
@@ -265,6 +293,8 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
             export_dir=export_dir,
             design_hash=design_hash,
             trajectory_profile=req.trajectory_profile,
+            obstacles=[o.model_dump() for o in req.obstacles],
+            planner=req.planner,
         )
         after_meta = (res.get("after") or {}).get("arms_meta", [])
         domain_key = (res.get("after") or {}).get("domain_id", req.domain_id)
@@ -306,6 +336,8 @@ def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
                 export_dir=sim_export_dir,
                 design_hash=sim_key,
                 trajectory_profile=req.trajectory_profile,
+                obstacles=[o.model_dump() for o in req.obstacles],
+                planner=req.planner,
             )
             res["arm_mesh_url"] = _prewarm_and_build_arm_mesh_url(
                 domain_id=res.get("domain_id", req.domain_id),
@@ -338,6 +370,7 @@ def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
             sim_result=res,
             out_dir=export_dir,
             arm_glb_path=arm_glb_path,
+            obstacles=[o.model_dump() for o in req.obstacles],
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

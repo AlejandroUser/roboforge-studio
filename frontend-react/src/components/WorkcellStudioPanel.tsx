@@ -2,7 +2,11 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { ClearanceTimelineChart, ThermalOdeChart } from "./TelemetryCharts";
 import type {
+  WorkcellObstacle,
+  WorkcellObstacleKind,
   WorkcellPerArmMetric,
+  WorkcellPlanner,
+  WorkcellPlannerMetrics,
   WorkcellSimResult,
   WorkcellThermal600s,
   WorkcellThermalStatus,
@@ -10,7 +14,11 @@ import type {
 } from "../types";
 
 export type {
+  WorkcellObstacle,
+  WorkcellObstacleKind,
   WorkcellPerArmMetric,
+  WorkcellPlanner,
+  WorkcellPlannerMetrics,
   WorkcellSimResult,
   WorkcellThermal600s,
   WorkcellThermalStatus,
@@ -157,6 +165,14 @@ const FALLBACK_DOMAINS: WorkcellDomainInfo[] = [
   { id: "harsh_env", name: "Submarino / 0-G Espacial", subtitle: "Cero gravedad / Arrastre hidro", icon: "🛰️", default_n_arms: 2, default_payload_kg: 5.0, payload_kg: 5.0, default_spacing_m: 0.76, default_cycle_s: 3.5, min_clearance_mm: 60, iso15066_required: false },
 ];
 
+const OBSTACLE_KIND_ICON: Record<WorkcellObstacleKind, string> = {
+  pillar: "🟡",
+  safety_fence: "🚧",
+  pallet: "📦",
+  box: "🧱",
+  cylinder: "🛢️",
+};
+
 export interface WorkcellSidebarProps {
   onResult: (res: WorkcellSimResult) => void;
   playing: boolean;
@@ -164,6 +180,12 @@ export interface WorkcellSidebarProps {
   onTogglePlay: () => void;
   onSpeedChange: (s: number) => void;
   onStatus?: (msg: string) => void;
+  obstacles?: WorkcellObstacle[];
+  onObstaclesChange?: (obs: WorkcellObstacle[]) => void;
+  selectedObstacleId?: string | null;
+  onSelectObstacle?: (id: string | null) => void;
+  planner?: WorkcellPlanner;
+  onPlannerChange?: (p: WorkcellPlanner) => void;
 }
 
 export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
@@ -173,6 +195,12 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
   onTogglePlay,
   onSpeedChange,
   onStatus,
+  obstacles,
+  onObstaclesChange,
+  selectedObstacleId,
+  onSelectObstacle,
+  planner,
+  onPlannerChange,
 }) => {
   const [domains, setDomains] = useState<WorkcellDomainInfo[]>(FALLBACK_DOMAINS);
   const [domainId, setDomainId] = useState("pick_and_place");
@@ -182,10 +210,20 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
   const [cycleS, setCycleS] = useState(2.6);
   const [linkStyle, setLinkStyle] = useState<string>("auto");
   const [trajectoryProfile, setTrajectoryProfile] = useState<WorkcellTrajectoryProfile>("min_jerk");
+  const [internalObstacles, setInternalObstacles] = useState<WorkcellObstacle[]>([]);
+  const [internalSelectedObstacleId, setInternalSelectedObstacleId] = useState<string | null>(null);
+  const [internalPlanner, setInternalPlanner] = useState<WorkcellPlanner>("direct");
   const [busy, setBusy] = useState<string | null>(null);
 
+  const activeObstacles = obstacles ?? internalObstacles;
+  const setObstacles = onObstaclesChange ?? setInternalObstacles;
+  const activeSelectedObstacleId = selectedObstacleId === undefined ? internalSelectedObstacleId : selectedObstacleId;
+  const setSelectedObstacleId = onSelectObstacle ?? setInternalSelectedObstacleId;
+  const activePlanner = planner ?? internalPlanner;
+  const setPlanner = onPlannerChange ?? setInternalPlanner;
+
   useEffect(() => {
-    api
+    void api
       .getWorkcellDomains()
       .then((res) => {
         if (res?.domains?.length) setDomains(res.domains);
@@ -213,9 +251,88 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     setLinkStyle(d.link_style && VALID_LINK_STYLES.has(d.link_style) ? d.link_style : "auto");
   };
 
+  const arm0BaseX = nArms === 1 ? 0 : Number((-((nArms - 1) * spacingM) / 2).toFixed(2));
+
+  const addDemoBlockingPillar = () => {
+    const demoPillar: WorkcellObstacle = {
+      id: "demo_pillar",
+      kind: "pillar",
+      label: "Pilar Bloqueando",
+      pos: [0.0, 0.34, 0.47],
+      size: [0.065, 0.065, 0.16],
+      color: "#facc15",
+    };
+    const next = [...activeObstacles.filter((o) => o.id !== "demo_pillar"), demoPillar];
+    setObstacles(next);
+    setSelectedObstacleId(demoPillar.id);
+    onStatus?.(
+      `🚧 Pilar bloqueando colocado en (${demoPillar.pos[0].toFixed(2)}, ${demoPillar.pos[1].toFixed(2)}, ${demoPillar.pos[2].toFixed(2)}) m.`
+    );
+  };
+
+  const addObstaclePreset = (kind: "pillar" | "safety_fence" | "pallet") => {
+    const count = activeObstacles.length;
+    const offsetX = Number((arm0BaseX + (count % 3) * 0.28).toFixed(2));
+    const id = `obs_${kind}_${Date.now().toString(36).slice(-4)}_${count + 1}`;
+    let obs: WorkcellObstacle;
+    if (kind === "pillar") {
+      obs = {
+        id,
+        kind: "pillar",
+        label: `Pilar #${count + 1}`,
+        pos: [offsetX, 0.24, 0.45],
+        size: [0.1, 0.1, 0.9],
+        color: "#facc15",
+      };
+    } else if (kind === "safety_fence") {
+      obs = {
+        id,
+        kind: "safety_fence",
+        label: `Valla #${count + 1}`,
+        pos: [offsetX, 0.48, 0.48],
+        size: [0.65, 0.05, 0.96],
+        color: "#ef4444",
+      };
+    } else {
+      obs = {
+        id,
+        kind: "pallet",
+        label: `Palet #${count + 1}`,
+        pos: [offsetX, -0.32, 0.08],
+        size: [0.44, 0.34, 0.16],
+        color: "#d97706",
+      };
+    }
+    setObstacles([...activeObstacles, obs]);
+    setSelectedObstacleId(obs.id);
+  };
+
+  const removeObstacle = (id: string) => {
+    setObstacles(activeObstacles.filter((o) => o.id !== id));
+    if (activeSelectedObstacleId === id) {
+      setSelectedObstacleId(null);
+    }
+  };
+
+  const updateSelectedObstacleAxis = (axisIdx: 0 | 1 | 2, val: number) => {
+    if (!activeSelectedObstacleId) return;
+    setObstacles(
+      activeObstacles.map((o) => {
+        if (o.id !== activeSelectedObstacleId) return o;
+        const nextPos: [number, number, number] = [...o.pos];
+        nextPos[axisIdx] = Number(val.toFixed(2));
+        return { ...o, pos: nextPos };
+      })
+    );
+  };
+
+  const selectedObstacle = activeObstacles.find((o) => o.id === activeSelectedObstacleId) ?? null;
+
   const runSim = async () => {
     setBusy("sim");
-    onStatus?.(`Simulando célula ${nArms === 1 ? "Solitario (1 brazo)" : `Cadena (${nArms} brazos)`} en MuJoCo 4.0...`);
+    onStatus?.(
+      `Simulando célula ${nArms === 1 ? "Solitario (1 brazo)" : `Cadena (${nArms} brazos)`} (${activePlanner === "rrt_star" ? "RRT*" : "Directo"}) en MuJoCo 4.0...`
+    );
     try {
       const res = await api.simulateWorkcell({
         domain_id: domainId,
@@ -226,6 +343,8 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         cycle_time_s: cycleS,
         link_style: linkStyle,
         trajectory_profile: trajectoryProfile,
+        obstacles: activeObstacles,
+        planner: activePlanner,
       });
       onResult(res);
       onStatus?.(
@@ -251,6 +370,8 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         cycle_time_s: cycleS,
         link_style: linkStyle,
         trajectory_profile: trajectoryProfile,
+        obstacles: activeObstacles,
+        planner: activePlanner,
       });
       const merged: WorkcellSimResult = {
         ...res.after,
@@ -275,7 +396,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v28.0</span>
+        <span className="badge-tag">v30.0</span>
       </div>
 
       <div className="field-row">
@@ -420,12 +541,185 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         </select>
       </div>
 
+      <div className="field-row">
+        <div className="field-head"><span>Planificador de Trayectoria</span></div>
+        <select
+          className="input-select"
+          style={{ width: "100%", padding: "6px 8px", fontSize: 11 }}
+          value={activePlanner}
+          onChange={(e) => setPlanner(e.target.value as WorkcellPlanner)}
+        >
+          <option value="direct">Directo (4 waypoints)</option>
+          <option value="rrt_star">RRT* Libre de Colisiones</option>
+        </select>
+      </div>
+
+      <div
+        className="field-row"
+        style={{
+          padding: "8px",
+          borderRadius: 7,
+          background: "rgba(15, 23, 42, 0.35)",
+          border: "1px solid rgba(148, 163, 184, 0.18)",
+          marginBottom: 10,
+        }}
+      >
+        <div className="field-head" style={{ marginBottom: 6 }}>
+          <span style={{ fontWeight: 700 }}>🚧 Obstáculos 3D de Planta</span>
+          <span style={{ fontSize: 10, opacity: 0.78 }}>{activeObstacles.length}</span>
+        </div>
+
+        <button
+          type="button"
+          className="btn-tool"
+          style={{
+            width: "100%",
+            padding: "6px 8px",
+            fontSize: 11,
+            fontWeight: 700,
+            marginBottom: 5,
+            borderColor: "rgba(250, 204, 21, 0.55)",
+            color: "#facc15",
+          }}
+          onClick={addDemoBlockingPillar}
+        >
+          ⚡ Demo: Pilar Bloqueando
+        </button>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4, marginBottom: 6 }}>
+          <button
+            type="button"
+            className="btn-tool"
+            style={{ padding: "5px 4px", fontSize: 10 }}
+            onClick={() => addObstaclePreset("pillar")}
+          >
+            + Pilar
+          </button>
+          <button
+            type="button"
+            className="btn-tool"
+            style={{ padding: "5px 4px", fontSize: 10 }}
+            onClick={() => addObstaclePreset("safety_fence")}
+          >
+            + Valla
+          </button>
+          <button
+            type="button"
+            className="btn-tool"
+            style={{ padding: "5px 4px", fontSize: 10 }}
+            onClick={() => addObstaclePreset("pallet")}
+          >
+            + Palet
+          </button>
+          <button
+            type="button"
+            className="btn-tool"
+            disabled={activeObstacles.length === 0}
+            style={{ padding: "5px 4px", fontSize: 10 }}
+            onClick={() => {
+              setObstacles([]);
+              setSelectedObstacleId(null);
+            }}
+          >
+            Limpiar
+          </button>
+        </div>
+
+        {activeObstacles.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {activeObstacles.map((obs) => {
+              const isSelected = obs.id === activeSelectedObstacleId;
+              return (
+                <div
+                  key={obs.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={`btn-tool ${isSelected ? "active" : ""}`}
+                    style={{
+                      flex: 1,
+                      padding: "4px 6px",
+                      fontSize: 10.5,
+                      textAlign: "left",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                    onClick={() => setSelectedObstacleId(isSelected ? null : obs.id)}
+                  >
+                    <span>
+                      {OBSTACLE_KIND_ICON[obs.kind] ?? "🧱"} {obs.label}
+                    </span>
+                    <span style={{ fontSize: 9.5, opacity: 0.72 }}>
+                      {obs.pos[0].toFixed(2)},{obs.pos[1].toFixed(2)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-tool"
+                    style={{ padding: "4px 6px", fontSize: 10, color: "#f87171" }}
+                    title={`Eliminar ${obs.label}`}
+                    onClick={() => removeObstacle(obs.id)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {selectedObstacle && (
+          <div
+            style={{
+              marginTop: 6,
+              paddingTop: 6,
+              borderTop: "1px solid rgba(148, 163, 184, 0.16)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+            }}
+          >
+            {(
+              [
+                ["X", 0, -2.5, 2.5],
+                ["Y", 1, -1.5, 1.5],
+                ["Z", 2, 0.05, 1.5],
+              ] as Array<[string, 0 | 1 | 2, number, number]>
+            ).map(([axisLabel, axisIdx, minV, maxV]) => (
+              <div key={axisLabel} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10 }}>
+                <span style={{ width: 12, fontWeight: 700 }}>{axisLabel}</span>
+                <input
+                  type="range"
+                  min={minV}
+                  max={maxV}
+                  step={0.02}
+                  style={{ flex: 1 }}
+                  value={selectedObstacle.pos[axisIdx]}
+                  onChange={(e) => updateSelectedObstacleAxis(axisIdx, Number(e.target.value))}
+                />
+                <span style={{ width: 40, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                  {selectedObstacle.pos[axisIdx].toFixed(2)}m
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <button
         type="button"
         className="btn-primary"
         disabled={Boolean(busy)}
         style={{ width: "100%", padding: "9px 12px", fontWeight: 700, marginBottom: 6 }}
-        onClick={runSim}
+        onClick={() => {
+          void runSim();
+        }}
       >
         {busy === "sim" ? "⚙️ Simulando en MuJoCo 4.0..." : "▶ Simular Célula (MuJoCo 4.0)"}
       </button>
@@ -435,7 +729,9 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
         className="btn-tool"
         disabled={Boolean(busy)}
         style={{ width: "100%", padding: "8px 10px", fontWeight: 700, borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8" }}
-        onClick={runOpt}
+        onClick={() => {
+          void runOpt();
+        }}
       >
         {busy === "opt" ? "⚡ Optimizando Layout + Ciclo..." : "⚡ Auto-Optimizar Layout y Ciclo"}
       </button>
@@ -475,7 +771,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v28.0</strong>
+          <strong>🏭 Simulador Multi-Brazo v30.0</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
@@ -580,6 +876,8 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
         cycle_time_s: result.cycle_time_s,
         link_style: result.link_style || "auto",
         trajectory_profile: result.trajectory_profile,
+        obstacles: result.obstacles,
+        planner: result.planner,
       });
       const filename = `roboforge_workcell_${result.domain_id}_${result.n_arms}arms_ros2.zip`;
       const url = URL.createObjectURL(blob);
@@ -722,6 +1020,45 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
           )}
         </div>
 
+        {result.planner_metrics && result.planner_metrics.obstacles_count > 0 && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: "8px 9px",
+              borderRadius: 7,
+              background: "rgba(15, 23, 42, 0.45)",
+              border: result.planner_metrics.all_segments_collision_free
+                ? "1px solid rgba(74, 222, 128, 0.4)"
+                : "1px solid rgba(248, 113, 113, 0.45)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <strong style={{ fontSize: 11.5 }}>🧭 Planificador RRT*</strong>
+              <span
+                className={`badge ${result.planner_metrics.all_segments_collision_free ? "good" : "bad"}`}
+              >
+                {result.planner_metrics.all_segments_collision_free ? "LIBRE" : "COLISIÓN"}
+              </span>
+            </div>
+            <div className="metrics-grid">
+              <div className="metric-box">
+                <span>Tramos Replanificados</span>
+                <strong>{result.planner_metrics.segments_replanned}</strong>
+              </div>
+              <div className="metric-box">
+                <span>Tiempo RRT* (ms)</span>
+                <strong>{result.planner_metrics.rrt_elapsed_ms.toFixed(1)} ms</strong>
+              </div>
+              <div className="metric-box">
+                <span>Holgura Obstáculo (mm)</span>
+                <strong className={result.planner_metrics.all_segments_collision_free ? "good" : "bad"}>
+                  {result.planner_metrics.min_obstacle_clearance_mm.toFixed(1)} mm
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
+
         {thermalCurveS.length > 0 && thermalCurveC.length > 0 && (
           <div style={{ marginTop: 8 }}>
             <ThermalOdeChart
@@ -758,7 +1095,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v28.0:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v30.0:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>
@@ -793,7 +1130,9 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               borderColor: "rgba(168, 85, 247, 0.5)",
               color: "#c084fc",
             }}
-            onClick={handleExportRos2}
+            onClick={() => {
+              void handleExportRos2();
+            }}
           >
             {exportingRos2 ? "📦 Generando Paquete ROS 2 (.ZIP)..." : "📦 Exportar Célula ROS 2 (.ZIP)"}
           </button>

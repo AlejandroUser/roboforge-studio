@@ -805,6 +805,7 @@ def _build_workcell_scene_xacro(
 def _build_fallback_workcell_mjcf(
     arms_meta: list[dict[str, Any]],
     conveyor: dict[str, Any],
+    obstacles: list[dict[str, Any]] | None = None,
 ) -> str:
     """Generate a valid fallback MuJoCo MJCF scene if no simulated MJCF file is present on disk."""
     cx = float(conveyor.get("x", 0.0))
@@ -825,14 +826,30 @@ def _build_fallback_workcell_mjcf(
             f'      <geom name="arm_{i}_pedestal" type="cylinder" fromto="0 0 0 0 0 {ped_h:.4f}" size="0.068" rgba="0.18 0.22 0.28 1"/>\n'
             f'    </body>'
         )
+    obs_geoms: list[str] = []
+    for k, obs in enumerate(obstacles or []):
+        kind = str(obs.get("kind", "box")).strip().lower()
+        pos = obs.get("pos", (0.0, 0.0, 0.0))
+        size = obs.get("size", (0.12, 0.12, 0.25))
+        px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
+        sx, sy, sz = max(0.02, float(size[0])), max(0.02, float(size[1])), max(0.02, float(size[2]))
+        if kind in ("cylinder", "pillar"):
+            obs_geoms.append(
+                f'    <geom name="obstacle_{k}" type="cylinder" pos="{px:.4f} {py:.4f} {pz:.4f}" size="{0.5 * sx:.4f} {0.5 * sz:.4f}" rgba="0.96 0.62 0.04 0.92"/>'
+            )
+        else:
+            obs_geoms.append(
+                f'    <geom name="obstacle_{k}" type="box" pos="{px:.4f} {py:.4f} {pz:.4f}" size="{0.5 * sx:.4f} {0.5 * sy:.4f} {0.5 * sz:.4f}" rgba="0.96 0.62 0.04 0.92"/>'
+            )
     bodies_xml = "\n".join(arm_bodies)
+    obs_xml = ("\n" + "\n".join(obs_geoms)) if obs_geoms else ""
     return (
         '<mujoco model="roboforge_workcell_ros2">\n'
         '  <compiler angle="radian"/>\n'
         '  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>\n'
         '  <worldbody>\n'
         '    <geom name="floor" type="plane" size="8 8 0.1" rgba="0.10 0.13 0.18 1"/>\n'
-        f'    <geom name="conveyor_belt" type="box" pos="{cx:.4f} {cy:.4f} {cz:.4f}" size="{chx:.4f} {chy:.4f} {chz:.4f}" rgba="0.16 0.20 0.26 1"/>\n'
+        f'    <geom name="conveyor_belt" type="box" pos="{cx:.4f} {cy:.4f} {cz:.4f}" size="{chx:.4f} {chy:.4f} {chz:.4f}" rgba="0.16 0.20 0.26 1"/>{obs_xml}\n'
         f'{bodies_xml}\n'
         '  </worldbody>\n'
         '</mujoco>\n'
@@ -843,6 +860,7 @@ def export_workcell_ros2_package(
     sim_result: dict[str, Any],
     out_dir: Path,
     arm_glb_path: Path | None = None,
+    obstacles: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Build a complete `colcon build`-ready multi-arm ROS 2 / MoveIt 2 / Gazebo package and zip it.
 
@@ -1116,7 +1134,37 @@ def generate_launch_description() -> LaunchDescription:
         )
 
     pedestals_block = "\n".join(pedestal_yaml_lines)
-    moveit_yaml = f"""# RoboForge Studio Pro v26.0 — MoveIt 2 Planning Scene & ISO/TS 15066 Safety Metadata
+
+    effective_obstacles = list(obstacles) if obstacles is not None else list(sim_result.get("obstacles") or [])
+    obstacle_yaml_lines: list[str] = []
+    for idx, obs in enumerate(effective_obstacles):
+        raw_id = str(obs.get("id") or f"obstacle_{idx}")
+        safe_obs_id = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in raw_id).strip("_") or f"obstacle_{idx}"
+        kind = str(obs.get("kind", "box")).strip().lower()
+        pos = obs.get("pos", (0.0, 0.0, 0.0))
+        size = obs.get("size", (0.12, 0.12, 0.25))
+        ox, oy, oz = float(pos[0]), float(pos[1]), float(pos[2])
+        sx, sy, sz = max(0.02, float(size[0])), max(0.02, float(size[1])), max(0.02, float(size[2]))
+        if kind in ("cylinder", "pillar"):
+            prim_type = "CYLINDER"
+            dims_str = f"[{sz:.4f}, {0.5 * sx:.4f}]"
+        else:
+            prim_type = "BOX"
+            dims_str = f"[{sx:.4f}, {sy:.4f}, {sz:.4f}]"
+        obstacle_yaml_lines.append(
+            f"  - id: {safe_obs_id}\n"
+            f"    header:\n"
+            f"      frame_id: world\n"
+            f"    primitives:\n"
+            f"      - type: {prim_type}\n"
+            f"        dimensions: {dims_str}\n"
+            f"    primitive_poses:\n"
+            f"      - position: [{ox:.4f}, {oy:.4f}, {oz:.4f}]\n"
+            f"        orientation: [0.0, 0.0, 0.0, 1.0]"
+        )
+    obstacles_block = ("\n" + "\n".join(obstacle_yaml_lines)) if obstacle_yaml_lines else ""
+
+    moveit_yaml = f"""# RoboForge Studio Pro v30.0 — MoveIt 2 Planning Scene & ISO/TS 15066 Safety Metadata
 workcell:
   domain_id: "{domain_id}"
   domain_name: "{domain_name}"
@@ -1144,12 +1192,12 @@ collision_objects:
     header:
       frame_id: world
     primitives:
-      - type: box
+      - type: BOX
         dimensions: [{c_sx:.4f}, {c_sy:.4f}, {c_sz:.4f}]
     primitive_poses:
       - position: [{cx:.4f}, {cy:.4f}, {cz:.4f}]
         orientation: [0.0, 0.0, 0.0, 1.0]
-{pedestals_block}
+{pedestals_block}{obstacles_block}
 """
     (config_dir / "moveit_collision_scene.yaml").write_text(moveit_yaml, encoding="utf-8")
 
@@ -1177,7 +1225,10 @@ collision_objects:
             copied_mjcf = True
             break
     if not copied_mjcf:
-        mjcf_dest.write_text(_build_fallback_workcell_mjcf(arms_meta, conveyor), encoding="utf-8")
+        mjcf_dest.write_text(
+            _build_fallback_workcell_mjcf(arms_meta, conveyor, obstacles=effective_obstacles),
+            encoding="utf-8",
+        )
 
     # 8. meshes/arm_visual.glb (copy real build123d CAD .glb)
     glb_dest = meshes_dir / "arm_visual.glb"

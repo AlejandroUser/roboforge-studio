@@ -39,6 +39,8 @@ import type {
   OrganicStudioResponse,
   ProjectGenerateResponse,
   VariantResult,
+  WorkcellObstacle,
+  WorkcellPlanner,
 } from "./types";
 
 const DEFAULT_LINK = {
@@ -372,6 +374,12 @@ export default function App() {
   const [workcellRes, setWorkcellRes] = useState<WorkcellSimResult | null>(null);
   const [workcellPlaying, setWorkcellPlaying] = useState(true);
   const [workcellSpeed, setWorkcellSpeed] = useState(1);
+  const [workcellObstacles, setWorkcellObstacles] = useState<WorkcellObstacle[]>([]);
+  const [selectedObstacleId, setSelectedObstacleId] = useState<string | null>(null);
+  const [workcellPlanner, setWorkcellPlanner] = useState<WorkcellPlanner>("direct");
+  const handleMoveObstacle = useCallback((id: string, pos: [number, number, number]) => {
+    setWorkcellObstacles((prev) => prev.map((o) => (o.id === id ? { ...o, pos } : o)));
+  }, []);
   const [advLabRes, setAdvLabRes] = useState<AdversarialLabResponse | null>(null);
   const [calculixHud, setCalculixHud] = useState<{
     label: string;
@@ -1696,7 +1704,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v28.0 · R3F</span>
+            <span className="brand-badge">PRO v30.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1734,7 +1742,7 @@ export default function App() {
             className="btn-primary"
             style={{ padding: "5px 10px", fontSize: 11.5 }}
             onClick={() => setShowMissionModal(true)}
-            title="Diseñador Autónomo por Misión (Prompt-to-Robot v28.0)"
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v30.0)"
           >
             🧠 Prompt-to-Robot
           </button>
@@ -2722,6 +2730,12 @@ export default function App() {
               onTogglePlay={() => setWorkcellPlaying((p) => !p)}
               onSpeedChange={(s) => setWorkcellSpeed(s)}
               onStatus={(msg) => showToast(msg)}
+              obstacles={workcellObstacles}
+              onObstaclesChange={setWorkcellObstacles}
+              selectedObstacleId={selectedObstacleId}
+              onSelectObstacle={setSelectedObstacleId}
+              planner={workcellPlanner}
+              onPlannerChange={setWorkcellPlanner}
             />
           )}
 
@@ -3109,6 +3123,12 @@ export default function App() {
               onSpeedChange={setWorkcellSpeed}
               cameraPreset={workcellCamPreset}
               cameraPresetNonce={workcellCamNonce}
+              obstacles={workcellObstacles}
+              selectedObstacleId={selectedObstacleId}
+              onSelectObstacle={setSelectedObstacleId}
+              onMoveObstacle={handleMoveObstacle}
+              plannedTcpPaths={workcellRes?.planned_tcp_paths}
+              collisionEvents={workcellRes?.collision_events ?? 0}
               title={workcellRes ? `🏭 ${workcellRes.domain_name} (${workcellRes.n_arms}× 6-DOF)` : "🏭 Célula / Cadena de Brazos Robóticos (MuJoCo 4.0)"}
               subtitle={
                 workcellRes
