@@ -1057,7 +1057,7 @@ def evaluate_mechatronics(
             "actuators_reducers",
             f"SRV-{primary_servo_id.upper()[:10]}",
             primary_servo["name"],
-            f"6.8V · 20 kg·cm · doble servo paralelo en hombro/codo + pinza",
+            "6.8V · 20 kg·cm · doble servo paralelo en hombro/codo + pinza",
             servo_qty,
             float(primary_servo["unit_cost_usd"]),
         )

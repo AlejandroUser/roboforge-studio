@@ -596,9 +596,6 @@ def solve_propeller_bemt(
         chord_scale=chord_scale,
     )
 
-    # Zero-lift angle of attack (rad)
-    alpha0 = -spec.cl0 / spec.cl_alpha
-    lambda_c = max(0.0, v_axial_ms) / max(v_tip, 1e-6)
     rho = AIR_DENSITY_KG_M3
 
     # Toroidal blades behave as closed dual-arm loops with reduced tip-vortex losses

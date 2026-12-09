@@ -17,10 +17,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import trimesh
 from build123d import (
-    Box,
     BuildPart,
     BuildSketch,
     Circle,
@@ -42,7 +40,6 @@ from build123d import (
 from ..families.base import write_simple_dxf_outline
 from ..physics.mujoco_drone_sim import run_mujoco_drone_digital_twin
 from ..physics.multiphysics_propulsion import simulate_coupled_drone_mission
-from ..physics.propeller_bemt import solve_propeller_bemt
 from ..physics.propeller_optimizer import evolve_propeller_pareto
 from ..physics.topopt_3d import run_simp_3d_link
 from ..schemas import DFMAuditReport, DFMCheckItem
@@ -326,7 +323,6 @@ def _gen_organic_transmission(
     spokes = max(5, min(9, int(params.get("spokes", 6))))
 
     pitch_r = 0.5 * teeth * module_mm
-    outer_r = pitch_r + 0.9 * module_mm
     root_r = max(8.0, pitch_r - 1.15 * module_mm)
     bore_r = max(3.0, min(root_r * 0.28, 8.0)) + 0.22  # Global v14.8 +0.22 mm radial bearing/shaft clearance
     hub_r = bore_r + max(4.5, min(8.0, torque_nm * 0.45 + 3.5))
@@ -829,7 +825,7 @@ def _gen_organic_fpv_drone(
             with BuildSketch(Plane.XY.offset(plate_t)) as rib_t1_sk:
                 RectangleRounded(hub_l * 0.88, hub_w * 0.88, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
-                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers, strict=False):
                     rib_mid = 0.5 * (rib_start + rib_end)
                     rib_len = max(14.0, (rib_end - rib_start) * arm_r)
                     with Locations((mx * rib_mid, my * rib_mid)):
@@ -840,7 +836,7 @@ def _gen_organic_fpv_drone(
             with BuildSketch(Plane.XY.offset(plate_t + tier1_h)) as rib_t2_sk:
                 RectangleRounded(hub_l * 0.86, hub_w * 0.86, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
-                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers, strict=False):
                     m_mid = 0.5 * (rib_start + r_mid_end)
                     m_len = max(10.0, (r_mid_end - rib_start) * arm_r)
                     with Locations((mx * m_mid, my * m_mid)):
@@ -851,7 +847,7 @@ def _gen_organic_fpv_drone(
             with BuildSketch(Plane.XY.offset(plate_t + tier1_h + tier2_h)) as rib_t3_sk:
                 RectangleRounded(hub_l * 0.84, hub_w * 0.84, radius=6.0)
                 RectangleRounded(max(24.0, stack_mm + 4.0), max(24.0, stack_mm + 4.0), radius=4.0, mode=Mode.SUBTRACT)
-                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+                for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers, strict=False):
                     rt_mid = 0.5 * (rib_start + r_root_end)
                     rt_len = max(8.0, (r_root_end - rib_start) * arm_r)
                     with Locations((mx * rt_mid, my * rt_mid)):
@@ -870,7 +866,7 @@ def _gen_organic_fpv_drone(
     if hybrid_carbon_tube:
         # Subtract precision Ø8.22mm radial carbon-tube channels inside the T-beam ribs for commercial CF rods
         tube_z = plate_t + max(3.8, t_beam_rib_h * 0.5)
-        for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers):
+        for ang_deg, (mx, my) in zip((45.0, 135.0, 225.0, 315.0), motor_centers, strict=False):
             tube_cut = (
                 Location((mx * 0.52, my * 0.52, tube_z))
                 * Rotation(0.0, 0.0, ang_deg)

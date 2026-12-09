@@ -787,7 +787,7 @@ def run_menagerie_ur5e_benchmark() -> dict[str, Any]:
 
     torques = [float(t) for t in (domain.get("max_joint_torques_nm") or [])]
     ref_torques = [150.0, 150.0, 150.0, 28.0, 28.0, 28.0]
-    torques_ok = len(torques) == 6 and all(abs(a - b) < 1e-6 for a, b in zip(torques, ref_torques))
+    torques_ok = len(torques) == 6 and all(abs(a - b) < 1e-6 for a, b in zip(torques, ref_torques, strict=False))
 
     max_tcp_speed_ms = float(domain.get("max_tcp_speed_ms", 99.0))
     iso_required = bool(domain.get("iso15066_required", False))

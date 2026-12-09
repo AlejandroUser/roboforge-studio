@@ -12,7 +12,6 @@ import trimesh
 from build123d import (
     Box,
     Compound,
-    Cylinder,
     Location,
     Part,
     export_step,

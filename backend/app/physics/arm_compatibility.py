@@ -14,7 +14,7 @@ from ..schemas import (
     MountDesignRequest,
     PartPhysicsMetric,
 )
-from .arm_kinematics import GEARBOX_EFFICIENCY, GRAVITY_M_S2, _recommend_actuator
+from .arm_kinematics import GEARBOX_EFFICIENCY, _recommend_actuator
 from .gear_mechanics import compute_gear_diameters, evaluate_gear_metrics
 from .mechanics import evaluate_variant_metrics, load_materials
 from .mount_mechanics import PLATE_WIDTH_MM, evaluate_mount_metrics

@@ -16,7 +16,6 @@ from build123d import (
     Location,
     Locations,
     Mode,
-    Part,
     Plane,
     RectangleRounded,
     extrude,

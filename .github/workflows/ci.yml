@@ -23,12 +23,30 @@ jobs:
       - run: npm ci
       - run: npm run build
 
-  backend-cli-check:
-    name: Backend Syntax & CLI Smoke Check
+  backend-sast-and-lint:
+    name: Backend SAST, Ruff Lint & AST Safety Gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m py_compile backend/cli.py backend/app/main.py backend/app/routers/projects.py backend/app/cad/digital_twin_export.py backend/app/physics/mission_designer.py backend/app/physics/simp_calculix_loop.py backend/app/families/actuator_qdd.py backend/app/families/robotic_gripper.py
+      - name: Install SAST & Lint Tools
+        run: python -m pip install --upgrade pip ruff bandit
+      - name: Ruff Lint (0 errors required)
+        run: ruff check backend/app
+      - name: Bandit SAST (0 Medium/High findings required)
+        run: bandit -c pyproject.toml -r backend/app -ll -q
+      - name: Agent Quality Gate (AST-only physics & safety checks)
+        run: python backend/scripts/agent_quality_gate.py --ast-only
+
+  backend-syntax-check:
+    name: Backend Syntax Compilation Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile all backend modules
+        run: python -m compileall -q backend/app backend/cli.py

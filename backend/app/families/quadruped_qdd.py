@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from build123d import (
-    Box,
     BuildPart,
     BuildSketch,
     Circle,

@@ -26,7 +26,6 @@ from build123d import (
     Mode,
     Plane,
     Polygon,
-    Rectangle,
     RectangleRounded,
     Rotation,
     extrude,

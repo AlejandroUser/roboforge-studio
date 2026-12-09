@@ -40,16 +40,10 @@ from .cad.exporter import (
     load_cached_metadata,
     load_cached_mount_metadata,
 )
-from .cad.bimanual_assembly import export_bimanual_urdf
-from .cad.cartesian_assembly import export_cartesian_urdf
-from .cad.continuum_assembly import export_continuum_urdf
-from .cad.delta_assembly import export_delta_urdf
 from .cad.gear_variants import generate_all_gear_variants
 from .cad.hardware_parts import export_cnc_plates_dxf
 from .cad.mount_variants import generate_all_mount_variants
 from .cad.print_prep import generate_print_readiness_pack
-from .cad.scara_assembly import export_scara_urdf
-from .cad.stewart_assembly import export_stewart_urdf
 from .cad.sdf_gyroid import generate_field_driven_gyroid
 from .cad.sim_exporters import export_full_dof_urdf, export_topology_mujoco
 from .cad.step_analyzer import analyze_step_file
@@ -1162,28 +1156,6 @@ def assemble_modular_arm(req: ModularArmRequest) -> ModularArmResponse:
     bom = phys_res["bom"]
 
     # Export URDF, MuJoCo XML, and BOM CSV for the modular arm
-    proxy_style = (
-        slots_used.upper_arm_variant
-        if slots_used.upper_arm_variant in ("organic_ibeam", "hollow_cobot", "rounded_truss", "tapered_solid")
-        else "organic_ibeam"
-    )
-    proxy_arm_req = ArmAssemblyRequest(
-        preset="parol6_desktop",
-        dof=max(4, min(7, int(effective_req.dof))),
-        payload_kg=max(0.1, min(8.0, float(effective_req.payload_kg))),
-        base_height_mm=max(40.0, min(200.0, float(effective_req.base_height_mm))),
-        upper_arm_mm=max(40.0, min(1500.0, float(slots_used.upper_arm.length_mm) if slots_used.upper_arm else 200.0)),
-        forearm_mm=max(40.0, min(1500.0, float(slots_used.forearm.length_mm) if slots_used.forearm else 170.0)),
-        wrist_mm=max(20.0, min(160.0, float(effective_req.wrist_mm))),
-        link_style=proxy_style,  # type: ignore[arg-type]
-        shoulder_joint_deg=float(effective_req.joint_angles_deg[0]),
-        elbow_joint_deg=float(effective_req.joint_angles_deg[1]),
-        wrist_joint_deg=float(effective_req.joint_angles_deg[2]),
-        max_accel_rad_s2=effective_req.max_accel_rad_s2,
-        material_id=effective_req.material_id,
-        printer_id=effective_req.printer_id,
-    )
-
     urdf_path = out_dir / "arm_assembly.urdf"
     mujoco_path = out_dir / "arm_mujoco.xml"
     bom_csv_path = out_dir / "arm_bom.csv"

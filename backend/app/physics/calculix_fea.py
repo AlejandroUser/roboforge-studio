@@ -1104,7 +1104,7 @@ def run_v20_calculix_destruction_suite(
         y_vals = coords[idxs, 1]
         weights = np.sqrt(np.clip(1.0 - (y_vals / b_half) ** 2, 0.05, 1.0))
         weights /= np.sum(weights)
-        return [(int(idx + 1), 3, float(half_lift_4g_n * w)) for idx, w in zip(idxs, weights)]
+        return [(int(idx + 1), 3, float(half_lift_4g_n * w)) for idx, w in zip(idxs, weights, strict=False)]
 
     vtol_mesh, vtol_fea = run_calculix_static_and_buckle(
         stl_path=wing_stl,
@@ -1649,7 +1649,7 @@ def run_vtol_aeroelastic_vlm_calculix(
     bin_edges = np.linspace(0.0, b_half_mm, n_bins + 1)
     bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
     bin_lift_n = np.zeros(n_bins, dtype=np.float64)
-    for yp, fz in zip(y_panels_mm, fz_panels_n):
+    for yp, fz in zip(y_panels_mm, fz_panels_n, strict=False):
         bi = min(n_bins - 1, max(0, int(np.searchsorted(bin_edges, yp, side="right") - 1)))
         bin_lift_n[bi] += fz
 
@@ -1677,7 +1677,7 @@ def run_vtol_aeroelastic_vlm_calculix(
             w = np.interp(y_local, bin_centers, bin_lift_n, left=bin_lift_n[0], right=0.0)
             w = np.maximum(w, 1e-6)
             w /= float(np.sum(w))
-            for idx, wi in zip(span_idx, w):
+            for idx, wi in zip(span_idx, w, strict=False):
                 nid = int(idx) + 1
                 loads[nid] = loads.get(nid, 0.0) + inboard_lift_n * float(wi)
 

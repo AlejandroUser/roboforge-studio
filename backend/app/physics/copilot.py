@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from ..schemas import (
+    BlueprintAnalysisResponse,
     CopilotIteration,
     CopilotRequest,
     CopilotResponse,
@@ -227,7 +228,7 @@ def run_closed_loop_copilot(req: CopilotRequest) -> CopilotResponse:
         from ..cad.variants import generate_all_variants
         from .fea_solver import run_step_fea
 
-        for fea_attempt in range(2):
+        for _fea_attempt in range(2):
             dhash = compute_design_hash(final_req)
             out_dir = get_export_dir(dhash)
             step_path = out_dir / "organic_ibeam.step"
@@ -310,7 +311,7 @@ def analyze_2d_blueprint(
     filename: str,
     user_prompt: str = "",
     verify_with_fea: bool = False,
-) -> "BlueprintAnalysisResponse":
+) -> BlueprintAnalysisResponse:
     """
     Eje 4: Extract geometry proportions and holes from a 2D blueprint image (PNG/JPG/WEBP)
     or PDF (optional multimodal LLM if configured, with 100% offline scikit-image CV fallback),
@@ -323,7 +324,6 @@ def analyze_2d_blueprint(
     from PIL import Image
     from skimage.filters import threshold_otsu
     from skimage.measure import label, regionprops
-    from ..schemas import BlueprintAnalysisResponse
 
     notes: list[str] = []
     extraction_mode = "cv_offline"

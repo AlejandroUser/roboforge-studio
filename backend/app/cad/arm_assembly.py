@@ -45,7 +45,6 @@ from .hardware_parts import (
     build_dual_servo_clevis,
     build_em_brake_disc,
     build_four_bar_parallelogram_rod,
-    build_gripper_3d,
     build_gripper_parts,
     build_homing_sensor,
     build_iso4762_screw,
@@ -1172,7 +1171,6 @@ def build_modular_arm_assembly(
 
     j1_parallel = int(getattr(j1_spec, "parallel_count", 1) or 1)
     j2_parallel = int(getattr(j2_spec, "parallel_count", 1) or 1)
-    j3_parallel = int(getattr(j3_spec, "parallel_count", 1) or 1)
 
     def _is_rc_servo(mid: str) -> bool:
         ml = (mid or "").lower()

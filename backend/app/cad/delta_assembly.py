@@ -9,7 +9,6 @@ from typing import Any
 
 import trimesh
 from build123d import (
-    Box,
     Compound,
     Cylinder,
     Location,

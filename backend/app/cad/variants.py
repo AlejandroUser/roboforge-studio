@@ -12,7 +12,6 @@ from build123d import (
     Circle,
     Ellipse,
     Face,
-    Line,
     Location,
     Part,
     Plane,
@@ -133,7 +132,6 @@ def _build_organic_ibeam(req: LinkDesignRequest) -> Part:
     if pocket_depth >= 1.5:
         pocket_face = _create_tapered_pocket_face(req, x_start, x_end, flange_w)
         if pocket_face is not None:
-            half_t = req.thickness_mm / 2.0
             cut_len = pocket_depth + 1.5
             # Top pocket: from z = web_t / 2 up past +half_t
             with BuildPart() as top_bp:
@@ -258,7 +256,6 @@ def _build_hollow_cobot(req: LinkDesignRequest) -> Part:
 
     x_start, x_end = get_clear_span_bounds(req)
     span = x_end - x_start
-    hw_fn = make_half_width_fn(req)
 
     wall_y = max(2.4, round_to_nozzle(max(3.0, 6.0 * req.nozzle_diameter_mm), req.nozzle_diameter_mm))
     wall_z = max(2.0, round_to_nozzle(max(2.4, 5.0 * req.nozzle_diameter_mm), req.nozzle_diameter_mm))

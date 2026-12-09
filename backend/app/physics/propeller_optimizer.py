@@ -499,7 +499,7 @@ def evolve_propeller_pareto(
         # Binary tournament + SBX crossover + polynomial-like mutation
         offspring = np.empty_like(pop)
         for i in range(0, pop_size, 2):
-            def _tourn() -> int:
+            def _tourn(rank=rank, crowd=crowd) -> int:
                 a, b = int(rng.integers(0, pop_size)), int(rng.integers(0, pop_size))
                 if rank[a] < rank[b] or (rank[a] == rank[b] and crowd[a] > crowd[b]):
                     return a

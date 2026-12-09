@@ -1354,7 +1354,6 @@ def run_duel_4_rover_and_arm(materials: dict[str, Any], printer: dict[str, Any])
     jpl_wheel_r_m = 0.120 / 2.0  # 60 mm
     jpl_cont_tq_nm = 6.0 * 1.8   # 10.8 N·m continuous
     jpl_stall_tq_nm = 6.0 * 4.5  # 27.0 N·m stall
-    jpl_wheelbase_m = 0.600
 
     # Robotic Arm presets from RoboForge arm_presets.json
     arm_presets = load_arm_presets()["presets"]
@@ -1616,7 +1615,7 @@ if __name__ == "__main__":
     rep = run_all_duels(out_path)
     print(f"=== CAMPAIGN C COMPLETE (MuJoCo {rep['mujoco_version']}) ===")
     print(f"Duels Passed: {rep['summary']['duels_passed']}/{rep['summary']['duels_run']} | Total Failures: {rep['summary']['total_critical_failures']}")
-    for key, d in rep["duels"].items():
+    for _key, d in rep["duels"].items():
         print(f"\n[{d['verdict']}] {d['duel']}")
         for f in d["roboforge_failures"]:
             print(f"  - {f}")

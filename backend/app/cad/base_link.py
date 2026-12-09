@@ -6,7 +6,6 @@ import math
 from typing import Callable
 
 from build123d import (
-    Axis,
     BuildLine,
     BuildPart,
     BuildSketch,
@@ -15,12 +14,10 @@ from build123d import (
     Face,
     Line,
     Location,
-    Mode,
     Part,
     Plane,
     Spline,
     ThreePointArc,
-    Vector,
     extrude,
     fillet,
     make_face,

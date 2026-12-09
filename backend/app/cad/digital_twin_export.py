@@ -56,7 +56,7 @@ def _infer_joints_for_family(family_id: str, metrics: dict[str, Any]) -> list[di
     fid = (family_id or "").lower()
     if fid == "quadruped_qdd":
         joints = []
-        for idx, (lbl, sx, sy) in enumerate([("fl", 0.15, 0.10), ("fr", 0.15, -0.10), ("rl", -0.15, 0.10), ("rr", -0.15, -0.10)]):
+        for _idx, (lbl, sx, sy) in enumerate([("fl", 0.15, 0.10), ("fr", 0.15, -0.10), ("rl", -0.15, 0.10), ("rr", -0.15, -0.10)]):
             joints.append({"name": f"{lbl}_hip_pitch", "parent": "base_link", "child": f"{lbl}_thigh", "xyz": (sx, sy, 0.0), "axis": (0, 1, 0), "limit": (-1.4, 1.4), "size": (0.03, 0.02, 0.15), "mass": 0.18})
             joints.append({"name": f"{lbl}_knee_pitch", "parent": f"{lbl}_thigh", "child": f"{lbl}_shin", "xyz": (0.0, 0.0, -0.15), "axis": (0, 1, 0), "limit": (-2.2, 0.2), "size": (0.025, 0.018, 0.15), "mass": 0.12})
         return joints

@@ -1,3 +1,45 @@
 [tool.pytest.ini_options]
 pythonpath = [".", "backend"]
 testpaths = ["backend/tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [
+    ".venv",
+    "build",
+    "dist",
+    "exports",
+    "frontend-react",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+# High-signal bug, correctness, and security rules (without cosmetic churn)
+select = [
+    "F",    # Pyflakes (undefined names, unused imports/vars, redefined vars)
+    "B",    # flake8-bugbear (likely bugs & design traps)
+    "S",    # flake8-bandit (security rules)
+]
+ignore = [
+    "S101", # assert is used intentionally in tests and invariants
+    "S110", # try-except-pass (common for CAD fillet/mesh fallbacks)
+    "S112", # try-except-continue
+    "S311", # standard pseudo-random (used in Sobol/MC/benchmarks, not crypto)
+    "S314", # xml.etree.ElementTree used on self-generated URDF/MJCF XML
+    "S404", # subprocess import (needed for FreeCAD/CalculiX/OpenSCAD/OrcaSlicer)
+    "S603", # subprocess call with list args (validated binaries, shell=False)
+    "S607", # partial executable path (resolved via PATH or explicit lookup)
+    "B008", # FastAPI Depends/Query/File defaults
+    "B904", # raise from inside except (gradual cleanup)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S", "B011", "F401", "F841"]
+"backend/scripts/*" = ["S"]
+
+[tool.bandit]
+targets = ["backend/app"]
+exclude_dirs = ["backend/tests", "exports", ".venv"]
+# Focus on MEDIUM/HIGH real security findings (skip B101 assert, B311 random, B314 ET on internal XML, B404/B603 list subprocess)
+skips = ["B101", "B110", "B112", "B311", "B314", "B404", "B405", "B603", "B607"]

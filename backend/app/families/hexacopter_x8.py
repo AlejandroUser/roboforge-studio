@@ -126,7 +126,7 @@ class HexacopterX8Plugin(ProjectFamilyPlugin):
         # 1. Bottom Base Plate + Root Gussets + Real FC Stack (30.5x30.5) & Coaxial Motor (19x19) Holes
         with BuildSketch(Plane.XY) as sk:
             Circle(radius=44.0)
-            for a, (mx, my) in zip(angles, motor_centers):
+            for a, (mx, my) in zip(angles, motor_centers, strict=False):
                 with Locations((mx * 0.5, my * 0.5)):
                     RectangleRounded(arm_r, arm_w, radius=3.5, rotation=a, mode=Mode.ADD)
                 # Root crash gusset
@@ -164,7 +164,7 @@ class HexacopterX8Plugin(ProjectFamilyPlugin):
                     Circle(radius=42.0)
                     Circle(radius=25.0, mode=Mode.SUBTRACT)
                     rib_w = max(9.5, arm_w * 0.52)
-                    for a, (mx, my) in zip(angles, motor_centers):
+                    for a, (mx, my) in zip(angles, motor_centers, strict=False):
                         rib_start = 0.25
                         rib_end = max(0.62, 1.0 - (pad_r + 3.0) / max(arm_r, 1.0))
                         rib_mid = 0.5 * (rib_start + rib_end)

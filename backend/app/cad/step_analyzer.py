@@ -6,7 +6,6 @@ import hashlib
 import math
 import tempfile
 from pathlib import Path
-from typing import Any
 
 import trimesh
 from build123d import GeomType, export_stl, import_step

@@ -440,8 +440,6 @@ def generate_print_readiness_pack(
 
     # 2. 2D Shelf Bin-Packing into Build Plates (8 mm gap between parts, unified 5 mm bed margin)
     gap = 8.0
-    usable_x = max(80.0, bed_x - 2.0 * margin)
-    usable_y = max(80.0, bed_y - 2.0 * margin)
 
     plates_meshes: list[list[tuple[str, trimesh.Trimesh, float]]] = []
     current_plate: list[tuple[str, trimesh.Trimesh, float]] = []
@@ -449,7 +447,7 @@ def generate_print_readiness_pack(
     cursor_y = margin
     row_h = 0.0
 
-    for part_name, mesh, (sx, sy, sz), vol_cm3 in oriented_items:
+    for part_name, mesh, (sx, sy, _sz), vol_cm3 in oriented_items:
         placed_mesh = mesh.copy()
         px, py = sx, sy
         # Try rotating 90° if it fits better on current shelf

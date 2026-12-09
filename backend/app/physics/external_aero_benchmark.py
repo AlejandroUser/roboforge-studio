@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -199,7 +199,6 @@ def _solve_neuralfoil_reference_bemt(
         r_hat = r / radius_m
         c = st.chord_mm / 1000.0
         beta = math.radians(st.twist_deg)
-        sigma_r = (blade_count * c) / (2.0 * math.pi * r)
 
         # Solve axial (v_i) and tangential (v_t_ind) induced velocities via damped fixed-point
         v_i = max(1.0, 0.12 * omega * radius_m) if v_axial_ms < 0.5 else 0.25 * v_axial_ms
@@ -659,7 +658,6 @@ def _estimate_parasitic_cd0_vtol(
     - 2x rectangular TPU landing skids (175x12x14mm)
     """
     wingspan_mm = float(preset_cfg["wingspan_mm"])
-    chord_mm = float(preset_cfg["chord_mm"])
     fuse_l_m = float(preset_cfg["fuselage_len_mm"]) / 1000.0
     nacelle_y_m = (wingspan_mm * 0.26) / 1000.0
 

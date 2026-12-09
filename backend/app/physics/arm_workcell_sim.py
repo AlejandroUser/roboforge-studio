@@ -470,7 +470,7 @@ def _build_station_ik_waypoints(
         cart_pts = [p_pick, p_lift, p_place, p_retract]
         yaws = [0.0, 0.12 if i % 2 == 0 else -0.10, 0.0, -0.10 if i % 2 == 0 else 0.12]
         q_wps = np.asarray(
-            [_solve_arm_ik(pt, bpose, dims, tool_yaw=yw) for pt, yw in zip(cart_pts, yaws)],
+            [_solve_arm_ik(pt, bpose, dims, tool_yaw=yw) for pt, yw in zip(cart_pts, yaws, strict=False)],
             dtype=np.float64,
         )
         all_joint_wps.append(q_wps)
