@@ -1,8 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { ContactShadows, Grid, Line, OrbitControls } from "@react-three/drei";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Canvas, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
+import { Line, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import {
+  MeasureOverlay,
+  MeasurePair,
+  SectionClipConfig,
+  StudioSceneRig,
+  VIEWPORT_THEME_BG,
+  ViewportTheme,
+} from "./StudioSceneRig";
+import { ViewportTimelineBar } from "./ViewportTimelineBar";
 
 export interface WorkcellArmMeta {
   id: string | number;
@@ -133,6 +142,194 @@ function cloneCadNode(template: THREE.Object3D | null, accentColor?: string): TH
   return cloned;
 }
 
+const CABLE_TUBULAR_SEGMENTS = 24;
+const CABLE_RADIAL_SEGMENTS = 6;
+
+const DynamicCableConduit: React.FC<{
+  jointsRef: React.MutableRefObject<number[][]>;
+  armIndex: number;
+  scale: number;
+  pedestalH: number;
+  baseH: number;
+  L1: number;
+  L2: number;
+}> = ({ jointsRef, armIndex, scale, pedestalH, baseH, L1, L2 }) => {
+  const cableData = useMemo(() => {
+    const vertCount = (CABLE_TUBULAR_SEGMENTS + 1) * (CABLE_RADIAL_SEGMENTS + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const indices: number[] = [];
+    const ringStride = CABLE_RADIAL_SEGMENTS + 1;
+    for (let i = 0; i < CABLE_TUBULAR_SEGMENTS; i++) {
+      for (let j = 0; j < CABLE_RADIAL_SEGMENTS; j++) {
+        const a = i * ringStride + j;
+        const b = (i + 1) * ringStride + j;
+        const c = (i + 1) * ringStride + (j + 1);
+        const d = i * ringStride + (j + 1);
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    geometry.setIndex(indices);
+
+    const pts = [
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ];
+    const curve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.5);
+
+    return {
+      geometry,
+      positions,
+      normals,
+      pts,
+      curve,
+      p: new THREE.Vector3(),
+      t: new THREE.Vector3(),
+      n: new THREE.Vector3(),
+      b: new THREE.Vector3(),
+      fallbackUp: new THREE.Vector3(),
+      lastQ: [Number.NaN, Number.NaN, Number.NaN],
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cableData.geometry.dispose();
+    };
+  }, [cableData]);
+
+  useFrame(() => {
+    const q = jointsRef.current[armIndex];
+    const q0 = q && q.length >= 3 ? q[0] : Math.PI / 2;
+    const q1 = q && q.length >= 3 ? q[1] : 0.25;
+    const q2 = q && q.length >= 3 ? q[2] : 1.35;
+
+    const { lastQ } = cableData;
+    if (
+      Math.abs(q0 - lastQ[0]) + Math.abs(q1 - lastQ[1]) + Math.abs(q2 - lastQ[2]) <
+      1e-4
+    ) {
+      return;
+    }
+    lastQ[0] = q0;
+    lastQ[1] = q1;
+    lastQ[2] = q2;
+
+    const c0 = Math.cos(q0);
+    const s0 = Math.sin(q0);
+    const c1 = Math.cos(q1);
+    const s1 = Math.sin(q1);
+    const c12 = Math.cos(q1 + q2);
+    const s12 = Math.sin(q1 + q2);
+
+    const { pts, curve, positions, normals, geometry, p, t, n, b, fallbackUp } = cableData;
+
+    // 0: Base pedestal anchor (fixed on pedestal)
+    pts[0].set(-0.068 * scale, pedestalH * 0.42, 0.042 * scale);
+
+    // Helper: transform J0-local (x, y, z) into arm root frame
+    const setFromJ0 = (out: THREE.Vector3, lx: number, ly: number, lz: number) => {
+      out.set(lx * c0 + lz * s0, pedestalH + ly, -lx * s0 + lz * c0);
+    };
+
+    // 1: Shoulder turret side (J0 frame)
+    setFromJ0(pts[1], -0.062 * scale, baseH * 0.68, 0.056 * scale);
+
+    // 2: Upper arm mid (J1 frame, rotated by -q1 around Z)
+    const u2x = -0.064 * scale;
+    const u2y = L1 * 0.48;
+    const u2z = 0.052 * scale;
+    setFromJ0(pts[2], u2x * c1 + u2y * s1, baseH - u2x * s1 + u2y * c1, u2z);
+
+    // 3: Elbow outer bend (J1 frame, bowed outward for realistic slack)
+    const e3x = -0.068 * scale;
+    const e3y = L1 + 0.024 * scale;
+    const e3z = 0.048 * scale;
+    setFromJ0(pts[3], e3x * c1 + e3y * s1, baseH - e3x * s1 + e3y * c1, e3z);
+
+    // 4: Forearm mid (J2 frame, rotated by -(q1 + q2) around Z from J2 origin)
+    const f4x = -0.044 * scale;
+    const f4y = L2 * 0.48;
+    const f4z = 0.036 * scale;
+    const j2OriginX = L1 * s1;
+    const j2OriginY = baseH + L1 * c1;
+    setFromJ0(
+      pts[4],
+      j2OriginX + f4x * c12 + f4y * s12,
+      j2OriginY - f4x * s12 + f4y * c12,
+      f4z
+    );
+
+    const radius = 0.0082 * scale;
+    const ringStride = CABLE_RADIAL_SEGMENTS + 1;
+
+    for (let i = 0; i <= CABLE_TUBULAR_SEGMENTS; i++) {
+      const u = i / CABLE_TUBULAR_SEGMENTS;
+      curve.getPoint(u, p);
+      curve.getTangent(u, t).normalize();
+
+      if (i === 0) {
+        if (Math.abs(t.y) < 0.9) {
+          fallbackUp.set(0, 1, 0);
+        } else {
+          fallbackUp.set(1, 0, 0);
+        }
+        n.crossVectors(t, fallbackUp).normalize();
+      } else {
+        // Parallel-transport (Bishop frame) to avoid Frenet twist flips
+        n.addScaledVector(t, -n.dot(t));
+        if (n.lengthSq() < 1e-6) {
+          if (Math.abs(t.y) < 0.9) {
+            fallbackUp.set(0, 1, 0);
+          } else {
+            fallbackUp.set(1, 0, 0);
+          }
+          n.crossVectors(t, fallbackUp).normalize();
+        } else {
+          n.normalize();
+        }
+      }
+      b.crossVectors(t, n).normalize();
+
+      for (let j = 0; j <= CABLE_RADIAL_SEGMENTS; j++) {
+        const theta = (j / CABLE_RADIAL_SEGMENTS) * Math.PI * 2;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        const nx = cosT * n.x + sinT * b.x;
+        const ny = cosT * n.y + sinT * b.y;
+        const nz = cosT * n.z + sinT * b.z;
+        const idx = (i * ringStride + j) * 3;
+        normals[idx] = nx;
+        normals[idx + 1] = ny;
+        normals[idx + 2] = nz;
+        positions[idx] = p.x + radius * nx;
+        positions[idx + 1] = p.y + radius * ny;
+        positions[idx + 2] = p.z + radius * nz;
+      }
+    }
+
+    (geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (geometry.attributes.normal as THREE.BufferAttribute).needsUpdate = true;
+  });
+
+  return (
+    <mesh
+      geometry={cableData.geometry}
+      castShadow
+      frustumCulled={false}
+      userData={{ skipCadEdges: true, skipMeasure: true }}
+    >
+      <meshStandardMaterial color="#181c24" roughness={0.78} metalness={0.14} />
+    </mesh>
+  );
+};
+
 const ArticulatedArmRig: React.FC<{
   meta: WorkcellArmMeta;
   color: string;
@@ -205,10 +402,21 @@ const ArticulatedArmRig: React.FC<{
   return (
     <group position={[px, py, pz]} rotation={[0, meta.yaw, 0]}>
       {/* Workspace reach overlap ring on floor */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} userData={{ skipCadEdges: true }}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} userData={{ skipCadEdges: true, skipMeasure: true }}>
         <ringGeometry args={[Math.max(0.1, reach - 0.015), reach, 48]} />
         <meshBasicMaterial color={color} transparent opacity={0.28} side={THREE.DoubleSide} />
       </mesh>
+
+      {/* Dynamic Flexible Rubber Cable Harness (Base -> Shoulder -> Upper -> Elbow -> Forearm) */}
+      <DynamicCableConduit
+        jointsRef={jointsRef}
+        armIndex={armIndex}
+        scale={scale}
+        pedestalH={pedestalH}
+        baseH={baseH}
+        L1={meta.L1}
+        L2={meta.L2}
+      />
 
       {/* Base pedestal */}
       {cadNodes?.pedestal ? (
@@ -350,11 +558,33 @@ const ArticulatedArmRig: React.FC<{
   );
 };
 
+export type WorkcellCameraPreset = "iso" | "top" | "front" | "side" | "fit";
+
+interface SavedXrayMatProps {
+  transparent: boolean;
+  opacity: number;
+  depthWrite: boolean;
+}
+
+const origXrayMaterialProps = new WeakMap<THREE.Material, SavedXrayMatProps>();
+
+function forEachMaterial(obj: THREE.Object3D, fn: (mat: THREE.Material) => void): void {
+  if (!(obj instanceof THREE.Mesh) || !obj.material) return;
+  if (Array.isArray(obj.material)) {
+    for (const m of obj.material) fn(m);
+  } else {
+    fn(obj.material);
+  }
+}
+
 const CameraAutoFrame: React.FC<{
   cellScale: number;
   targetY: number;
   targetZ: number;
-}> = ({ cellScale, targetY, targetZ }) => {
+  cameraPreset?: WorkcellCameraPreset | null;
+  cameraPresetNonce?: number;
+  orbitRef: React.MutableRefObject<any>;
+}> = ({ cellScale, targetY, targetZ, cameraPreset, cameraPresetNonce, orbitRef }) => {
   const { camera } = useThree();
   const prevScaleRef = useRef<number | null>(null);
 
@@ -368,8 +598,35 @@ const CameraAutoFrame: React.FC<{
         camera.updateProjectionMatrix();
       }
       camera.lookAt(0, targetY, targetZ);
+      if (orbitRef.current) {
+        orbitRef.current.target.set(0, targetY, targetZ);
+        orbitRef.current.update();
+      }
     }
-  }, [camera, cellScale, targetY, targetZ]);
+  }, [camera, cellScale, targetY, targetZ, orbitRef]);
+
+  useEffect(() => {
+    if (!cameraPreset) return;
+    if (cameraPreset === "top") {
+      camera.position.set(0.001, 2.85 * cellScale, targetZ + 0.001);
+    } else if (cameraPreset === "front") {
+      camera.position.set(0, targetY + 0.12 * cellScale, targetZ + 2.55 * cellScale);
+    } else if (cameraPreset === "side") {
+      camera.position.set(2.55 * cellScale, targetY + 0.12 * cellScale, targetZ);
+    } else {
+      // "iso" | "fit"
+      camera.position.set(1.65 * cellScale, 1.35 * cellScale, 1.85 * cellScale);
+    }
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.far = Math.max(60, 45 * cellScale);
+      camera.updateProjectionMatrix();
+    }
+    camera.lookAt(0, targetY, targetZ);
+    if (orbitRef.current) {
+      orbitRef.current.target.set(0, targetY, targetZ);
+      orbitRef.current.update();
+    }
+  }, [camera, cameraPreset, cameraPresetNonce, cellScale, targetY, targetZ, orbitRef]);
 
   return null;
 };
@@ -383,9 +640,43 @@ const WorkcellSceneContent: React.FC<{
   speed: number;
   minClearanceMm: number;
   showCadEdges: boolean;
-  onLiveStats?: (t: number, dMinMm: number) => void;
-}> = ({ armsMeta, frames, conveyor, armMeshUrl, playing, speed, minClearanceMm, showCadEdges, onLiveStats }) => {
+  viewportTheme: ViewportTheme;
+  xrayMode: boolean;
+  sectionClip?: SectionClipConfig;
+  measureMode: boolean;
+  measurePair: MeasurePair;
+  onMeasureClick: (pt: [number, number, number]) => void;
+  onClearMeasure: () => void;
+  seekRequest: { idx: number; nonce: number } | null;
+  cameraPreset?: WorkcellCameraPreset | null;
+  cameraPresetNonce?: number;
+  onLiveStats?: (t: number, dMinMm: number, frameIdx: number) => void;
+}> = ({
+  armsMeta,
+  frames,
+  conveyor,
+  armMeshUrl,
+  playing,
+  speed,
+  minClearanceMm,
+  showCadEdges,
+  viewportTheme,
+  xrayMode,
+  sectionClip,
+  measureMode,
+  measurePair,
+  onMeasureClick,
+  onClearMeasure,
+  seekRequest,
+  cameraPreset,
+  cameraPresetNonce,
+  onLiveStats,
+}) => {
+  const { gl } = useThree();
   const cadGroupRef = useRef<THREE.Group>(null);
+  const armsGroupRef = useRef<THREE.Group>(null);
+  const orbitRef = useRef<any>(null);
+  const clipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0));
   const jointsRef = useRef<number[][]>(armsMeta.map(() => [Math.PI / 2, 0.25, 1.35, 0, 1.54, 0]));
   const graspStatesRef = useRef<number[]>(armsMeta.map(() => 0));
   const workpieceRefs = useRef<(THREE.Mesh | null)[]>([]);
@@ -447,10 +738,146 @@ const WorkcellSceneContent: React.FC<{
     };
   }, [showCadEdges, cadTemplates, armsMeta, conveyor]);
 
+  // X-Ray translucent inspection mode on arm meshes with clean material restoration
+  useEffect(() => {
+    const group = armsGroupRef.current;
+    if (!group) return;
+
+    const applyXray = (enable: boolean) => {
+      group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || obj.userData?.skipCadEdges) return;
+        forEachMaterial(obj, (mat) => {
+          if (enable) {
+            if (!origXrayMaterialProps.has(mat)) {
+              origXrayMaterialProps.set(mat, {
+                transparent: mat.transparent,
+                opacity: mat.opacity,
+                depthWrite: mat.depthWrite,
+              });
+            }
+            mat.transparent = true;
+            mat.opacity = 0.35;
+            mat.depthWrite = false;
+            mat.needsUpdate = true;
+          } else {
+            const orig = origXrayMaterialProps.get(mat);
+            if (orig) {
+              mat.transparent = orig.transparent;
+              mat.opacity = orig.opacity;
+              mat.depthWrite = orig.depthWrite;
+              mat.needsUpdate = true;
+            }
+          }
+        });
+      });
+    };
+
+    applyXray(xrayMode);
+    return () => {
+      if (xrayMode) {
+        applyXray(false);
+      }
+    };
+  }, [xrayMode, cadTemplates, armsMeta]);
+
+  // Update shared section clipping plane geometry in-place (zero material re-traversal during drag)
+  useEffect(() => {
+    const plane = clipPlaneRef.current;
+    const axis = sectionClip?.axis ?? "x";
+    const pos = sectionClip?.position ?? 0;
+    if (axis === "x") {
+      plane.normal.set(-1, 0, 0);
+    } else if (axis === "y") {
+      plane.normal.set(0, -1, 0);
+    } else {
+      plane.normal.set(0, 0, -1);
+    }
+    plane.constant = pos;
+  }, [sectionClip?.axis, sectionClip?.position]);
+
+  // Attach/detach shared section clipping plane across all arm & conveyor materials
+  useEffect(() => {
+    const group = cadGroupRef.current;
+    if (!group) return;
+    const enabled = Boolean(sectionClip?.enabled);
+    gl.localClippingEnabled = enabled;
+    const planes = enabled ? [clipPlaneRef.current] : null;
+
+    group.traverse((obj) => {
+      forEachMaterial(obj, (mat) => {
+        mat.clippingPlanes = planes;
+        mat.clipShadows = enabled;
+        mat.needsUpdate = true;
+      });
+    });
+
+    return () => {
+      if (enabled) {
+        group.traverse((obj) => {
+          forEachMaterial(obj, (mat) => {
+            mat.clippingPlanes = null;
+            mat.clipShadows = false;
+            mat.needsUpdate = true;
+          });
+        });
+        gl.localClippingEnabled = false;
+      }
+    };
+  }, [sectionClip?.enabled, cadTemplates, armsMeta, conveyor, gl]);
+
   const duration = useMemo(() => {
     if (!frames.length) return 1.0;
     return Math.max(0.2, frames[frames.length - 1].t);
   }, [frames]);
+
+  const applyFrameState = useCallback(
+    (idx: number, forceReport: boolean) => {
+      const f = frames[idx];
+      if (!f) return;
+      jointsRef.current = f.joints;
+      graspStatesRef.current = f.grasp_states ?? armsMeta.map(() => 0);
+
+      const wps = f.workpieces && f.workpieces.length > 0 ? f.workpieces : f.workpiece ? [f.workpiece] : [];
+      for (let i = 0; i < armsMeta.length; i++) {
+        const mesh = workpieceRefs.current[i];
+        if (!mesh) continue;
+        const wp = wps[i];
+        if (wp) {
+          mesh.visible = true;
+          mesh.position.set(wp[0], wp[2], -wp[1]);
+        } else {
+          mesh.visible = false;
+        }
+      }
+
+      const now = performance.now();
+      if (forceReport || now - lastReportRef.current > 100) {
+        lastReportRef.current = now;
+        onLiveStats?.(f.t, f.d_min_mm, idx);
+        if (f.min_pair_pts && f.min_pair_pts.length === 2) {
+          const [p1, p2] = f.min_pair_pts;
+          setLaserPts([
+            [p1[0], p1[2], -p1[1]],
+            [p2[0], p2[2], -p2[1]],
+          ]);
+          setLaserColor(
+            f.d_min_mm < minClearanceMm ? "#ef4444" : f.d_min_mm < minClearanceMm * 1.5 ? "#f59e0b" : "#22c55e"
+          );
+        } else {
+          setLaserPts(null);
+        }
+      }
+    },
+    [frames, armsMeta, minClearanceMm, onLiveStats]
+  );
+
+  // Sync external/scrubber seek requests immediately (even while paused)
+  useEffect(() => {
+    if (!seekRequest || !frames.length) return;
+    const clampedIdx = Math.min(frames.length - 1, Math.max(0, seekRequest.idx));
+    timeRef.current = frames.length > 1 ? (clampedIdx / (frames.length - 1)) * duration : 0;
+    applyFrameState(clampedIdx, true);
+  }, [seekRequest, frames, duration, applyFrameState]);
 
   // Dynamic conveyor dimensions & cell bounding scale for 0.85 m cobots up to 2.7 m OEM robots
   const convGeom = useMemo(() => {
@@ -515,42 +942,18 @@ const WorkcellSceneContent: React.FC<{
     }
     const t = timeRef.current;
     const idx = Math.min(frames.length - 1, Math.max(0, Math.floor((t / duration) * (frames.length - 1))));
-    const f = frames[idx];
-    if (f) {
-      jointsRef.current = f.joints;
-      graspStatesRef.current = f.grasp_states ?? armsMeta.map(() => 0);
-
-      const wps = f.workpieces && f.workpieces.length > 0 ? f.workpieces : f.workpiece ? [f.workpiece] : [];
-      for (let i = 0; i < armsMeta.length; i++) {
-        const mesh = workpieceRefs.current[i];
-        if (!mesh) continue;
-        const wp = wps[i];
-        if (wp) {
-          mesh.visible = true;
-          mesh.position.set(wp[0], wp[2], -wp[1]);
-        } else {
-          mesh.visible = false;
-        }
-      }
-
-      if (performance.now() - lastReportRef.current > 120) {
-        lastReportRef.current = performance.now();
-        onLiveStats?.(f.t, f.d_min_mm);
-        if (f.min_pair_pts && f.min_pair_pts.length === 2) {
-          const [p1, p2] = f.min_pair_pts;
-          setLaserPts([
-            [p1[0], p1[2], -p1[1]],
-            [p2[0], p2[2], -p2[1]],
-          ]);
-          setLaserColor(
-            f.d_min_mm < minClearanceMm ? "#ef4444" : f.d_min_mm < minClearanceMm * 1.5 ? "#f59e0b" : "#22c55e"
-          );
-        } else {
-          setLaserPts(null);
-        }
-      }
-    }
+    applyFrameState(idx, false);
   });
+
+  const handleCadClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      if (!measureMode) return;
+      if (e.object?.userData?.skipMeasure) return;
+      e.stopPropagation();
+      onMeasureClick([e.point.x, e.point.y, e.point.z]);
+    },
+    [measureMode, onMeasureClick]
+  );
 
   const gridExtent = Math.ceil(8 * convGeom.cellScale);
   const gridCell = convGeom.cellScale > 1.8 ? 0.5 : 0.25;
@@ -561,22 +964,29 @@ const WorkcellSceneContent: React.FC<{
 
   return (
     <>
-      <CameraAutoFrame cellScale={convGeom.cellScale} targetY={targetY} targetZ={targetZ} />
-      <ambientLight intensity={0.55} />
-      <directionalLight position={[2.8 * convGeom.cellScale, 4.2 * convGeom.cellScale, 2.5 * convGeom.cellScale]} intensity={1.35} castShadow />
-      <directionalLight position={[-2.5 * convGeom.cellScale, 2.5 * convGeom.cellScale, -2.0 * convGeom.cellScale]} intensity={0.45} color="#7dd3fc" />
-
-      <Grid
-        args={[gridExtent, gridExtent]}
-        cellSize={gridCell}
-        sectionSize={gridSection}
-        fadeDistance={7.5 * convGeom.cellScale}
-        cellColor="#1e293b"
-        sectionColor="#334155"
+      <CameraAutoFrame
+        cellScale={convGeom.cellScale}
+        targetY={targetY}
+        targetZ={targetZ}
+        cameraPreset={cameraPreset}
+        cameraPresetNonce={cameraPresetNonce}
+        orbitRef={orbitRef}
       />
-      <ContactShadows position={[0, 0.002, 0]} opacity={0.45} scale={6 * convGeom.cellScale} blur={1.8} />
 
-      <group ref={cadGroupRef}>
+      <StudioSceneRig
+        theme={viewportTheme}
+        floorY={0}
+        gridSize={gridExtent}
+        gridCellSize={gridCell}
+        gridSectionSize={gridSection}
+        gridFadeDistance={7.5 * convGeom.cellScale}
+        lightScale={convGeom.cellScale}
+        shadowScale={6 * convGeom.cellScale}
+        showGrid={true}
+        showViewcube={true}
+      />
+
+      <group ref={cadGroupRef} onClick={handleCadClick}>
       {/* Shared Industrial Conveyor Belt (exact MJCF position & dimensions) */}
       <mesh position={[convGeom.convX, convGeom.convZ, -convGeom.convY]} receiveShadow castShadow>
         <boxGeometry args={[convGeom.hx * 2, convGeom.hz * 2, convGeom.hy * 2]} />
@@ -647,23 +1057,34 @@ const WorkcellSceneContent: React.FC<{
       ))}
 
       {/* 1..4 Articulated 6-DOF Arms */}
-      {armsMeta.map((m, i) => (
-        <ArticulatedArmRig
-          key={String(m.id)}
-          meta={m}
-          color={ARM_COLORS[i % ARM_COLORS.length]}
-          jointsRef={jointsRef}
-          graspStatesRef={graspStatesRef}
-          armIndex={i}
-          cadTemplates={cadTemplates}
-        />
-      ))}
+      <group ref={armsGroupRef}>
+        {armsMeta.map((m, i) => (
+          <ArticulatedArmRig
+            key={String(m.id)}
+            meta={m}
+            color={ARM_COLORS[i % ARM_COLORS.length]}
+            jointsRef={jointsRef}
+            graspStatesRef={graspStatesRef}
+            armIndex={i}
+            cadTemplates={cadTemplates}
+          />
+        ))}
+      </group>
       </group>
 
       {/* Dynamic Inter-Arm Minimum Clearance Laser */}
       {laserPts && <Line points={laserPts} color={laserColor} lineWidth={2.5} dashed dashSize={0.03 * convGeom.cellScale} gapSize={0.02 * convGeom.cellScale} />}
 
+      {/* Interactive 3D Distance Measurement Overlay */}
+      <MeasureOverlay
+        pair={measurePair}
+        unitScaleToMm={1000}
+        theme={viewportTheme}
+        onClear={onClearMeasure}
+      />
+
       <OrbitControls
+        ref={orbitRef}
         makeDefault
         target={[0, targetY, targetZ]}
         minDistance={0.5 * convGeom.cellScale}
@@ -684,6 +1105,16 @@ export interface WorkcellViewportProps {
   showCadEdges?: boolean;
   title: string;
   subtitle: string;
+  viewportTheme?: ViewportTheme;
+  xrayMode?: boolean;
+  sectionClip?: SectionClipConfig;
+  measureMode?: boolean;
+  onFrameIdxChange?: (idx: number) => void;
+  seekFrameIdx?: number | null;
+  onTogglePlay?: () => void;
+  onSpeedChange?: (speed: number) => void;
+  cameraPreset?: WorkcellCameraPreset | null;
+  cameraPresetNonce?: number;
 }
 
 export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
@@ -697,12 +1128,114 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
   showCadEdges = true,
   title,
   subtitle,
+  viewportTheme = "solidworks",
+  xrayMode = false,
+  sectionClip,
+  measureMode = false,
+  onFrameIdxChange,
+  seekFrameIdx = null,
+  onTogglePlay,
+  onSpeedChange,
+  cameraPreset = null,
+  cameraPresetNonce = 0,
 }) => {
   const [liveT, setLiveT] = useState(0);
   const [liveD, setLiveD] = useState(0);
+  const [currentFrameIdx, setCurrentFrameIdx] = useState(0);
+  const [measurePair, setMeasurePair] = useState<MeasurePair>({ p1: null, p2: null });
+  const [seekRequest, setSeekRequest] = useState<{ idx: number; nonce: number } | null>(null);
+  const seekNonceRef = useRef(0);
+
+  // Local fallback controls if parent hasn't wired onTogglePlay / onSpeedChange yet
+  const [localPlaying, setLocalPlaying] = useState<boolean>(playing);
+  const [localSpeed, setLocalSpeed] = useState<number>(speed);
+
+  useEffect(() => {
+    setLocalPlaying(playing);
+  }, [playing]);
+
+  useEffect(() => {
+    setLocalSpeed(speed);
+  }, [speed]);
+
+  const effectivePlaying = onTogglePlay ? playing : localPlaying;
+  const effectiveSpeed = onSpeedChange ? speed : localSpeed;
+
+  useEffect(() => {
+    if (seekFrameIdx === null || seekFrameIdx === undefined) return;
+    seekNonceRef.current += 1;
+    setSeekRequest({ idx: seekFrameIdx, nonce: seekNonceRef.current });
+  }, [seekFrameIdx]);
+
+  // Escape key clears active 3D measurement
+  useEffect(() => {
+    if (!measureMode && !measurePair.p1 && !measurePair.p2) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMeasurePair({ p1: null, p2: null });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [measureMode, measurePair.p1, measurePair.p2]);
+
+  const handleMeasureClick = useCallback((pt: [number, number, number]) => {
+    setMeasurePair((prev) => {
+      if (!prev.p1 || (prev.p1 && prev.p2)) {
+        return { p1: pt, p2: null };
+      }
+      return { p1: prev.p1, p2: pt };
+    });
+  }, []);
+
+  const handleClearMeasure = useCallback(() => {
+    setMeasurePair({ p1: null, p2: null });
+  }, []);
+
+  const handleSeekFrame = useCallback(
+    (idx: number) => {
+      seekNonceRef.current += 1;
+      setSeekRequest({ idx, nonce: seekNonceRef.current });
+      setCurrentFrameIdx(idx);
+      onFrameIdxChange?.(idx);
+    },
+    [onFrameIdxChange]
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    if (onTogglePlay) {
+      onTogglePlay();
+    } else {
+      setLocalPlaying((p) => !p);
+    }
+  }, [onTogglePlay]);
+
+  const handleSpeedChange = useCallback(
+    (nextSpeed: number) => {
+      if (onSpeedChange) {
+        onSpeedChange(nextSpeed);
+      } else {
+        setLocalSpeed(nextSpeed);
+      }
+    },
+    [onSpeedChange]
+  );
+
+  const handleLiveStats = useCallback(
+    (t: number, d: number, idx: number) => {
+      setLiveT(t);
+      setLiveD(d);
+      setCurrentFrameIdx(idx);
+      onFrameIdxChange?.(idx);
+    },
+    [onFrameIdxChange]
+  );
+
+  const totalTimeS = frames.length > 0 ? Math.max(0.2, frames[frames.length - 1].t) : 0;
+  const bgHex = VIEWPORT_THEME_BG[viewportTheme];
 
   return (
-    <div style={{ position: "relative", width: "100%", height: "100%", background: "#090d14" }}>
+    <div style={{ position: "relative", width: "100%", height: "100%", background: bgHex }}>
       <div className="vp-hud" style={{ zIndex: 10 }}>
         <strong>{title}</strong>
         <small>
@@ -710,23 +1243,71 @@ export const WorkcellViewport: React.FC<WorkcellViewportProps> = ({
           {frames.length > 0 ? ` · t=${liveT.toFixed(2)}s · d_min=${liveD.toFixed(1)} mm` : ""}
         </small>
       </div>
+
+      {measureMode && (
+        <div
+          style={{
+            position: "absolute",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 15,
+            padding: "5px 12px",
+            borderRadius: 999,
+            background: "rgba(15, 23, 42, 0.88)",
+            color: "#38bdf8",
+            border: "1px solid rgba(56, 189, 248, 0.55)",
+            fontSize: 11,
+            fontWeight: 600,
+            pointerEvents: "none",
+            whiteSpace: "nowrap",
+            boxShadow: "0 4px 12px rgba(0, 0, 0, 0.25)",
+          }}
+        >
+          Clic en 2 puntos para medir (Esc limpia)
+        </div>
+      )}
+
       <Canvas shadows camera={{ position: [1.65, 1.35, 1.85], fov: 42 }}>
-        <color attach="background" args={["#090d14"]} />
         <WorkcellSceneContent
           armsMeta={armsMeta}
           frames={frames}
           conveyor={conveyor}
           armMeshUrl={armMeshUrl}
-          playing={playing}
-          speed={speed}
+          playing={effectivePlaying}
+          speed={effectiveSpeed}
           minClearanceMm={minClearanceMm}
           showCadEdges={showCadEdges}
-          onLiveStats={(t, d) => {
-            setLiveT(t);
-            setLiveD(d);
-          }}
+          viewportTheme={viewportTheme}
+          xrayMode={xrayMode}
+          sectionClip={sectionClip}
+          measureMode={measureMode}
+          measurePair={measurePair}
+          onMeasureClick={handleMeasureClick}
+          onClearMeasure={handleClearMeasure}
+          seekRequest={seekRequest}
+          cameraPreset={cameraPreset}
+          cameraPresetNonce={cameraPresetNonce}
+          onLiveStats={handleLiveStats}
         />
       </Canvas>
+
+      {frames.length > 1 && (
+        <ViewportTimelineBar
+          framesCount={frames.length}
+          currentFrameIdx={currentFrameIdx}
+          currentTimeS={liveT}
+          totalTimeS={totalTimeS}
+          playing={effectivePlaying}
+          speed={effectiveSpeed}
+          dMinMm={liveD}
+          minClearanceMm={minClearanceMm}
+          onTogglePlay={handleTogglePlay}
+          onSeekFrame={handleSeekFrame}
+          onSpeedChange={handleSpeedChange}
+          theme={viewportTheme}
+        />
+      )}
     </div>
   );
 };

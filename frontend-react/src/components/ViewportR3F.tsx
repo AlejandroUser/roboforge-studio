@@ -1,21 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
-import {
-  ContactShadows,
-  Environment,
-  GizmoHelper,
-  GizmoViewcube,
-  Grid,
-  Lightformer,
-  OrbitControls,
-} from "@react-three/drei";
+import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { FamilyId, KinematicsType } from "../types";
 import { countSceneTriangles, createCadPhysicalMaterial } from "../utils/cadMaterials";
+import {
+  MeasureOverlay,
+  StudioSceneRig,
+  VIEWPORT_THEME_BG,
+  type MeasurePair,
+  type SectionClipConfig,
+  type ViewportTheme,
+} from "./StudioSceneRig";
 
 export type StudioTheme = "dark_studio" | "light_keyshot" | "blueprint";
 export type SectionAxis = "off" | "x" | "y" | "z";
+
+interface XrayOriginalMaterialState {
+  opacity: number;
+  transparent: boolean;
+  depthWrite: boolean;
+}
+
+const XRAY_ORIGINAL_MATERIAL_STATE = new WeakMap<THREE.Material, XrayOriginalMaterialState>();
 
 const MAX_EDGE_TRIANGLES = 90_000;
 const CAD_EDGE_THRESHOLD_DEG = 28;
@@ -352,63 +360,19 @@ export interface ViewportR3FProps {
   onStudioThemeChange?: (theme: StudioTheme) => void;
   onFitCamera?: () => void;
   cameraPreset: { view: "iso" | "top" | "front" | "side"; nonce: number };
+  viewportTheme?: ViewportTheme;
+  xrayMode?: boolean;
+  sectionClip?: SectionClipConfig;
+  measureMode?: boolean;
+  explodePct?: number;
 }
 
-/**
- * 100% offline procedural photographic studio IBL (strip-boxes + overhead softbox, 0 remote HDRIs).
- */
-function StudioEnvironment({ theme }: { theme: StudioTheme }) {
-  const isLight = theme === "light_keyshot";
-  const isBlue = theme === "blueprint";
-  return (
-    <Environment resolution={256} frames={1}>
-      {/* Main overhead diffused softbox */}
-      <Lightformer
-        form="rect"
-        intensity={isLight ? 2.6 : 2.3}
-        color={isBlue ? "#dbeafe" : "#ffffff"}
-        scale={[16, 12, 1]}
-        position={[0, 12, 0]}
-        rotation={[Math.PI / 2, 0, 0]}
-      />
-      {/* Left vertical specular strip-box (creates crisp metallic reflections on brushed Al & carbon) */}
-      <Lightformer
-        form="rect"
-        intensity={isLight ? 2.2 : 2.6}
-        color={isBlue ? "#38bdf8" : "#e0f2fe"}
-        scale={[3.2, 14, 1]}
-        position={[-11, 5, -5]}
-        target={[0, 1, 0]}
-      />
-      {/* Right vertical warm-neutral key strip-box */}
-      <Lightformer
-        form="rect"
-        intensity={isLight ? 2.0 : 2.1}
-        color={isBlue ? "#93c5fd" : "#fef3c7"}
-        scale={[3.6, 12, 1]}
-        position={[11, 6, 5]}
-        target={[0, 1, 0]}
-      />
-      {/* Front-upper fill ring for dark anodized vertical faces */}
-      <Lightformer
-        form="ring"
-        intensity={isLight ? 1.5 : 1.2}
-        color="#f1f5f9"
-        scale={7}
-        position={[0, 4, 12]}
-        target={[0, 0, 0]}
-      />
-      {/* Floor bounce */}
-      <Lightformer
-        form="rect"
-        intensity={isLight ? 0.95 : 0.32}
-        color={isLight ? "#cbd5e1" : "#1e293b"}
-        scale={[22, 22, 1]}
-        position={[0, -6, 0]}
-        rotation={[-Math.PI / 2, 0, 0]}
-      />
-    </Environment>
-  );
+function ClippingSync({ enabled }: { enabled: boolean }) {
+  const { gl } = useThree();
+  useEffect(() => {
+    gl.localClippingEnabled = enabled;
+  }, [gl, enabled]);
+  return null;
 }
 
 function disposeCadEdges(root: THREE.Object3D) {
@@ -434,7 +398,7 @@ function LoadedModel({
   wireframe,
   xrayMode,
   showEdges,
-  studioTheme,
+  viewportTheme,
   clipPlane,
   meshOpacity,
   armAngles,
@@ -442,6 +406,9 @@ function LoadedModel({
   hoveredArmPart,
   explodeVectors,
   explodeFactor,
+  explodePct,
+  measureMode,
+  onMeasurePoint,
   onSelectArmNode,
   onHoverArmPart,
   onBounds,
@@ -454,7 +421,7 @@ function LoadedModel({
   wireframe: boolean;
   xrayMode: boolean;
   showEdges: boolean;
-  studioTheme: StudioTheme;
+  viewportTheme: ViewportTheme;
   clipPlane: THREE.Plane | null;
   meshOpacity: number;
   armAngles?: {
@@ -470,6 +437,9 @@ function LoadedModel({
   hoveredArmPart?: string | null;
   explodeVectors?: Record<string, number[]> | null;
   explodeFactor: number;
+  explodePct?: number;
+  measureMode?: boolean;
+  onMeasurePoint?: (pt: THREE.Vector3) => void;
   onSelectArmNode?: (name: string) => void;
   onHoverArmPart?: (name: string | null) => void;
   onBounds?: (box: THREE.Box3) => void;
@@ -576,10 +546,9 @@ function LoadedModel({
     };
   }, [url, isFeaMesh, family, materialId]);
 
-  // Apply wireframe, opacity, X-Ray, Section Cut clipping plane, selection & hover highlight live
+  // Apply wireframe, opacity, X-Ray (WeakMap restore), Section Cut clipping plane, selection & hover highlight live
   useEffect(() => {
     if (!sceneObj) return;
-    const effectiveOpacity = xrayMode ? Math.min(meshOpacity, 0.3) : meshOpacity;
     const planes = clipPlane ? [clipPlane] : [];
     sceneObj.traverse((obj: any) => {
       if (!obj.isMesh || !obj.material) return;
@@ -594,12 +563,33 @@ function LoadedModel({
           hoveredArmPart &&
           ((obj.name && obj.name === hoveredArmPart) || semantic === hoveredArmPart)
       );
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const mats: THREE.Material[] = Array.isArray(obj.material) ? obj.material : [obj.material];
       mats.forEach((m: any) => {
         m.wireframe = wireframe;
-        m.transparent = effectiveOpacity < 0.99;
-        m.opacity = effectiveOpacity;
-        m.depthWrite = !xrayMode;
+        if (xrayMode) {
+          if (!XRAY_ORIGINAL_MATERIAL_STATE.has(m)) {
+            XRAY_ORIGINAL_MATERIAL_STATE.set(m, {
+              opacity: typeof m.opacity === "number" ? m.opacity : 1,
+              transparent: Boolean(m.transparent),
+              depthWrite: typeof m.depthWrite === "boolean" ? m.depthWrite : true,
+            });
+          }
+          m.opacity = 0.35;
+          m.transparent = true;
+          m.depthWrite = false;
+        } else {
+          const orig = XRAY_ORIGINAL_MATERIAL_STATE.get(m);
+          if (orig) {
+            m.opacity = meshOpacity < 0.99 ? meshOpacity : orig.opacity;
+            m.transparent = meshOpacity < 0.99 ? true : orig.transparent;
+            m.depthWrite = orig.depthWrite;
+            XRAY_ORIGINAL_MATERIAL_STATE.delete(m);
+          } else {
+            m.transparent = meshOpacity < 0.99;
+            m.opacity = meshOpacity;
+            m.depthWrite = true;
+          }
+        }
         m.clippingPlanes = planes;
         m.clipShadows = true;
         if (isSelected) {
@@ -617,9 +607,108 @@ function LoadedModel({
     });
   }, [sceneObj, wireframe, xrayMode, meshOpacity, clipPlane, selectedArmNode, hoveredArmPart]);
 
+  // Exploded View (explodePct: 0..100) — radial/axial centroid separation with vertical Y bias for stacked arms
+  useEffect(() => {
+    if (!sceneObj || explodePct === undefined) return;
+    const root = sceneObj.children[0];
+    if (!root) return;
+
+    const targets: THREE.Object3D[] = [];
+    for (const child of root.children) {
+      if (child.name === "__turret_yaw_pivot") {
+        for (const sub of child.children) {
+          targets.push(sub);
+        }
+      } else {
+        targets.push(child);
+      }
+    }
+    const resolvedTargets =
+      targets.length === 1 && !(targets[0] as any).isMesh && targets[0].children.length > 1
+        ? [...targets[0].children]
+        : targets;
+
+    if (resolvedTargets.length === 0) return;
+
+    for (const child of resolvedTargets) {
+      if (!child.userData._origPos) {
+        child.userData._origPos = child.position.clone();
+      }
+    }
+
+    if (explodePct <= 0) {
+      for (const child of resolvedTargets) {
+        const orig = child.userData._origPos as THREE.Vector3 | undefined;
+        if (orig) child.position.copy(orig);
+      }
+      sceneObj.updateMatrixWorld(true);
+      return;
+    }
+
+    const needsDirs = resolvedTargets.some((c) => !c.userData._explodeDir);
+    if (needsDirs) {
+      for (const child of resolvedTargets) {
+        const orig = child.userData._origPos as THREE.Vector3 | undefined;
+        if (orig) child.position.copy(orig);
+      }
+      sceneObj.updateMatrixWorld(true);
+
+      const modelBox = new THREE.Box3().setFromObject(sceneObj);
+      const centroid = new THREE.Vector3();
+      modelBox.getCenter(centroid);
+
+      const parentQuat = new THREE.Quaternion();
+      const invParentQuat = new THREE.Quaternion();
+      const childBox = new THREE.Box3();
+      const childCenter = new THREE.Vector3();
+
+      resolvedTargets.forEach((child, idx) => {
+        childBox.setFromObject(child);
+        if (childBox.isEmpty()) {
+          childCenter.copy(centroid);
+        } else {
+          childBox.getCenter(childCenter);
+        }
+
+        const worldDir = childCenter.clone().sub(centroid);
+        const yDelta = childCenter.y - centroid.y;
+        if (family === "arm") {
+          const stackBias = (idx - (resolvedTargets.length - 1) * 0.5) / Math.max(1, resolvedTargets.length);
+          worldDir.y += yDelta * 0.85 + stackBias * 0.5;
+        } else {
+          worldDir.y += yDelta * 0.35;
+        }
+
+        if (worldDir.lengthSq() < 1e-8) {
+          const angle = idx * 2.3999632;
+          worldDir.set(Math.cos(angle), 0.5 + (idx / Math.max(1, resolvedTargets.length)) * 0.5, Math.sin(angle));
+        }
+        worldDir.normalize();
+
+        if (child.parent) {
+          child.parent.getWorldQuaternion(parentQuat);
+          invParentQuat.copy(parentQuat).invert();
+          worldDir.applyQuaternion(invParentQuat);
+        }
+        child.userData._explodeDir = worldDir.normalize();
+      });
+    }
+
+    const clampedPct = Math.min(100, Math.max(0, explodePct));
+    const dist = (clampedPct / 100) * 0.14;
+    for (const child of resolvedTargets) {
+      const orig = child.userData._origPos as THREE.Vector3 | undefined;
+      const dir = child.userData._explodeDir as THREE.Vector3 | undefined;
+      if (orig && dir) {
+        child.position.copy(orig).addScaledVector(dir, dist);
+      }
+    }
+    sceneObj.updateMatrixWorld(true);
+  }, [sceneObj, explodePct, family]);
+
   // 60 FPS client-side Exploded View (Despiece 3D) for Arm & Multi-Project + Gripper Open/Close
   useEffect(() => {
-    if (!sceneObj || (family !== "arm" && family !== "projects")) return;
+    if (!sceneObj || explodePct !== undefined || (family !== "arm" && family !== "projects")) return;
     const vecMap: Record<string, number[]> = {
       ...FALLBACK_EXPLODE_VECTORS,
       ...(explodeVectors || {}),
@@ -704,6 +793,7 @@ function LoadedModel({
     sceneObj,
     family,
     explodeFactor,
+    explodePct,
     explodeVectors,
     armAngles?.gripperOpenPct,
     armAngles?.kinematicsType,
@@ -727,14 +817,9 @@ function LoadedModel({
 
     if (!allowEdges) return;
 
-    const edgeColor =
-      studioTheme === "light_keyshot"
-        ? 0x18202c
-        : studioTheme === "blueprint"
-          ? 0x7dd3fc
-          : 0x18202c;
+    const edgeColor = viewportTheme === "fea" ? 0x7dd3fc : 0x18202c;
     const edgeOpacity =
-      studioTheme === "blueprint"
+      viewportTheme === "fea"
         ? Math.min(0.65, meshOpacity * 0.7)
         : Math.min(0.42, meshOpacity * 0.48);
 
@@ -757,7 +842,7 @@ function LoadedModel({
     return () => {
       disposeCadEdges(sceneObj);
     };
-  }, [sceneObj, showEdges, wireframe, isFeaMesh, meshOpacity, studioTheme, clipPlane]);
+  }, [sceneObj, showEdges, wireframe, isFeaMesh, meshOpacity, viewportTheme, clipPlane]);
 
   // 60 FPS real-time GPU FK for J0 Base Yaw, hierarchical articulated J1/J2/J3, and SCARA horizontal arms
   useEffect(() => {
@@ -796,6 +881,11 @@ function LoadedModel({
     <primitive
       object={sceneObj}
       onClick={(e: any) => {
+        if (measureMode && onMeasurePoint && e.point && !e.object?.userData?.skipMeasure) {
+          e.stopPropagation();
+          onMeasurePoint(e.point.clone());
+          return;
+        }
         if (!onSelectArmNode) return;
         e.stopPropagation();
         const name = resolveSemanticKey(e.object) || e.object?.name || "";
@@ -1044,16 +1134,19 @@ function IkTargetMarker({
 export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
   const [bounds, setBounds] = useState<THREE.Box3 | null>(null);
   const [internalShowEdges, setInternalShowEdges] = useState<boolean>(true);
-  const [xrayMode, setXrayMode] = useState<boolean>(false);
-  const [internalTheme, setInternalTheme] = useState<StudioTheme>("dark_studio");
+  const [internalXrayMode, setInternalXrayMode] = useState<boolean>(false);
+  const [internalTheme, setInternalTheme] = useState<StudioTheme>("light_keyshot");
   const [sectionAxis, setSectionAxis] = useState<SectionAxis>("off");
   const [sectionPos, setSectionPos] = useState<number>(0);
   const [internalExplode, setInternalExplode] = useState<number>(0);
   const [internalHoverPart, setInternalHoverPart] = useState<string | null>(null);
+  const [measurePair, setMeasurePair] = useState<MeasurePair>({ p1: null, p2: null });
   const [modelMeta, setModelMeta] = useState<{ triangles: number; hasVertexColors: boolean }>({
     triangles: 0,
     hasVertexColors: false,
   });
+
+  const sharedClipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0));
 
   const showEdges = props.showCadEdges ?? internalShowEdges;
   const setShowEdges = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -1066,43 +1159,86 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
   };
   const studioTheme = props.studioTheme ?? internalTheme;
   const setStudioTheme = props.onStudioThemeChange ?? setInternalTheme;
+
+  const viewportTheme: ViewportTheme =
+    props.viewportTheme ??
+    (studioTheme === "light_keyshot"
+      ? "solidworks"
+      : studioTheme === "blueprint"
+        ? "fea"
+        : "dark");
+
+  const xrayMode = props.xrayMode ?? internalXrayMode;
+  const measureMode = props.measureMode ?? false;
   const explodeFactor = props.explodeFactor ?? internalExplode;
   const setExplodeFactor = props.onExplodeFactorChange ?? setInternalExplode;
   const hoveredPart = props.hoveredArmPart !== undefined ? props.hoveredArmPart : internalHoverPart;
   const setHoveredPart = props.onHoverArmPart ?? setInternalHoverPart;
 
-  const { splitOffsetZ, shadowScale, shadowFar, shadowCamExtent } = useMemo(() => {
+  // Escape resets 3D measurement
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMeasurePair({ p1: null, p2: null });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleMeasurePoint = (pt: THREE.Vector3) => {
+    const tuple: [number, number, number] = [pt.x, pt.y, pt.z];
+    setMeasurePair((prev) => {
+      if (!prev.p1 || (prev.p1 && prev.p2)) {
+        return { p1: tuple, p2: null };
+      }
+      return { p1: prev.p1, p2: tuple };
+    });
+  };
+
+  const { splitOffsetZ } = useMemo(() => {
     if (!bounds || bounds.isEmpty()) {
-      return { splitOffsetZ: 70, shadowScale: 420, shadowFar: 260, shadowCamExtent: 260 };
+      return { splitOffsetZ: 70 };
     }
     const s = new THREE.Vector3();
     bounds.getSize(s);
-    const maxSpan = Math.max(s.x, s.y, s.z, 120);
     return {
       splitOffsetZ: Math.max(45, s.z + 24),
-      shadowScale: Math.min(Math.max(maxSpan * 2.4, 240), 1400),
-      shadowFar: Math.max(s.y * 2.2, 220),
-      shadowCamExtent: Math.min(Math.max(maxSpan * 0.9, 180), 900),
     };
   }, [bounds]);
 
-  // Dynamic Section Cut clipping plane mapped to model bounding box
+  // Shared THREE.Plane for Section Clipping (sectionClip prop takes precedence over internal toolbar)
+  const clipEnabled = props.sectionClip ? Boolean(props.sectionClip.enabled) : sectionAxis !== "off";
   const activeClipPlane = useMemo(() => {
-    if (sectionAxis === "off") return null;
+    if (!clipEnabled) return null;
+    const plane = sharedClipPlaneRef.current;
+    if (props.sectionClip) {
+      const { axis, position } = props.sectionClip;
+      if (axis === "x") plane.set(new THREE.Vector3(-1, 0, 0), position);
+      else if (axis === "y") plane.set(new THREE.Vector3(0, -1, 0), position);
+      else plane.set(new THREE.Vector3(0, 0, -1), position);
+      return plane;
+    }
     const min = bounds && !bounds.isEmpty() ? bounds.min : new THREE.Vector3(-150, 0, -150);
     const max = bounds && !bounds.isEmpty() ? bounds.max : new THREE.Vector3(150, 260, 150);
-    const t = (sectionPos + 1) * 0.5; // 0..1
+    const t = (sectionPos + 1) * 0.5;
     if (sectionAxis === "x") {
-      const cutX = THREE.MathUtils.lerp(min.x - 5, max.x + 5, t);
-      return new THREE.Plane(new THREE.Vector3(-1, 0, 0), cutX);
+      plane.set(new THREE.Vector3(-1, 0, 0), THREE.MathUtils.lerp(min.x - 5, max.x + 5, t));
+    } else if (sectionAxis === "y") {
+      plane.set(new THREE.Vector3(0, -1, 0), THREE.MathUtils.lerp(min.y - 5, max.y + 5, t));
+    } else {
+      plane.set(new THREE.Vector3(0, 0, -1), THREE.MathUtils.lerp(min.z - 5, max.z + 5, t));
     }
-    if (sectionAxis === "y") {
-      const cutY = THREE.MathUtils.lerp(min.y - 5, max.y + 5, t);
-      return new THREE.Plane(new THREE.Vector3(0, -1, 0), cutY);
-    }
-    const cutZ = THREE.MathUtils.lerp(min.z - 5, max.z + 5, t);
-    return new THREE.Plane(new THREE.Vector3(0, 0, -1), cutZ);
-  }, [sectionAxis, sectionPos, bounds]);
+    return plane;
+  }, [
+    clipEnabled,
+    props.sectionClip?.enabled,
+    props.sectionClip?.axis,
+    props.sectionClip?.position,
+    sectionAxis,
+    sectionPos,
+    bounds,
+  ]);
 
   const edgesBlockedReason = useMemo(() => {
     if (props.isFeaMesh || modelMeta.hasVertexColors) {
@@ -1117,18 +1253,7 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
   const edgesDisabled =
     Boolean(props.isFeaMesh) || modelMeta.hasVertexColors || modelMeta.triangles > MAX_EDGE_TRIANGLES;
 
-  const canvasBg =
-    studioTheme === "light_keyshot"
-      ? "radial-gradient(circle at 50% 42%, #e8edf3 0%, #cbd5e1 82%)"
-      : studioTheme === "blueprint"
-        ? "radial-gradient(circle at 50% 42%, #102a4c 0%, #0a192f 80%)"
-        : "radial-gradient(circle at 50% 42%, #1c2029 0%, #0f1117 80%)";
-
-  const gridCellColor =
-    studioTheme === "light_keyshot" ? "#cbd5e1" : studioTheme === "blueprint" ? "#163a63" : "#222733";
-  const gridSecColor =
-    studioTheme === "light_keyshot" ? "#94a3b8" : studioTheme === "blueprint" ? "#2563a8" : "#343d4f";
-
+  const canvasBg = VIEWPORT_THEME_BG[viewportTheme];
   const canExplode = props.family === "arm" || props.family === "projects";
 
   return (
@@ -1138,82 +1263,27 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
         dpr={[1, 2]}
         gl={{
           antialias: true,
-          localClippingEnabled: true,
+          localClippingEnabled: clipEnabled,
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: studioTheme === "light_keyshot" ? 1.02 : 1.08,
+          toneMappingExposure: viewportTheme === "solidworks" ? 1.02 : 1.08,
         }}
         camera={{ position: [180, 140, 210], fov: 42, near: 0.5, far: 8000 }}
         style={{
           width: "100%",
           height: "100%",
           background: canvasBg,
+          cursor: measureMode ? "crosshair" : undefined,
         }}
       >
-        {/* 100% offline procedural photographic studio IBL + live shadow-casting key light */}
-        <StudioEnvironment theme={studioTheme} />
-        <ambientLight intensity={studioTheme === "light_keyshot" ? 0.22 : 0.12} />
-        <hemisphereLight
-          args={[
-            studioTheme === "light_keyshot" ? "#ffffff" : "#e0f2fe",
-            studioTheme === "light_keyshot" ? "#94a3b8" : "#0f172a",
-            studioTheme === "light_keyshot" ? 0.45 : 0.26,
-          ]}
-        />
-        <directionalLight
-          position={[210, 320, 190]}
-          intensity={studioTheme === "light_keyshot" ? 1.45 : 1.35}
-          color="#ffffff"
-          castShadow
-          shadow-mapSize-width={2048}
-          shadow-mapSize-height={2048}
-          shadow-bias={-0.0004}
-          shadow-normalBias={0.04}
-          shadow-camera-left={-shadowCamExtent}
-          shadow-camera-right={shadowCamExtent}
-          shadow-camera-top={shadowCamExtent}
-          shadow-camera-bottom={-shadowCamExtent}
-          shadow-camera-near={10}
-          shadow-camera-far={1600}
-        />
-        <directionalLight
-          position={[-190, 140, -170]}
-          intensity={studioTheme === "blueprint" ? 0.8 : 0.45}
-          color={studioTheme === "blueprint" ? "#38bdf8" : "#93c5fd"}
-        />
+        <ClippingSync enabled={clipEnabled} />
 
-        {/* Live 60 FPS floor shadow receiver (moves with FK/IK & Explode) */}
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
-          <planeGeometry args={[2400, 2400]} />
-          <shadowMaterial
-            transparent
-            opacity={studioTheme === "light_keyshot" ? 0.2 : 0.36}
-            color="#020617"
-          />
-        </mesh>
-
-        <ContactShadows
-          key={`shadow-${props.glbUrl || "none"}-${props.family}`}
-          position={[0, -0.06, 0]}
-          frames={1}
-          opacity={studioTheme === "light_keyshot" ? 0.26 : 0.35}
-          scale={shadowScale}
-          blur={2.4}
-          far={shadowFar}
-          resolution={512}
-          color="#020617"
-        />
-
-        <Grid
-          args={[700, 700]}
-          cellSize={10}
-          cellThickness={0.5}
-          cellColor={gridCellColor}
-          sectionSize={50}
-          sectionThickness={1}
-          sectionColor={gridSecColor}
-          fadeDistance={650}
-          fadeStrength={2.2}
-          position={[0, -0.2, 0]}
+        {/* Unified Studio Scene Rig (IBL softboxes, studio lighting, grid, contact shadows, ViewCube) */}
+        <StudioSceneRig
+          theme={viewportTheme}
+          floorY={0}
+          gridSize={1.2}
+          showGrid={true}
+          showViewcube={true}
         />
 
         {props.glbUrl && (
@@ -1225,7 +1295,7 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
             wireframe={props.wireframe}
             xrayMode={xrayMode}
             showEdges={showEdges}
-            studioTheme={studioTheme}
+            viewportTheme={viewportTheme}
             clipPlane={activeClipPlane}
             meshOpacity={props.meshOpacity}
             armAngles={props.family === "arm" ? props.armAngles : undefined}
@@ -1233,6 +1303,9 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
             hoveredArmPart={hoveredPart}
             explodeVectors={props.explodeVectors}
             explodeFactor={explodeFactor}
+            explodePct={props.explodePct}
+            measureMode={measureMode}
+            onMeasurePoint={handleMeasurePoint}
             onSelectArmNode={props.onSelectArmNode}
             onHoverArmPart={setHoveredPart}
             onBounds={setBounds}
@@ -1262,24 +1335,21 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
           <IkTargetMarker target={props.ikTargetMm} />
         )}
 
-        {/* Interactive ViewCube (100% offline, @react-three/drei) */}
-        <GizmoHelper alignment="bottom-right" margin={[70, 86]}>
-          <GizmoViewcube
-            color={studioTheme === "light_keyshot" ? "#e2e8f0" : "#1e2433"}
-            hoverColor="#38bdf8"
-            textColor={studioTheme === "light_keyshot" ? "#0f172a" : "#e2e8f0"}
-            strokeColor={studioTheme === "light_keyshot" ? "#94a3b8" : "#334155"}
-            opacity={0.92}
-            faces={["Der", "Izq", "Sup", "Inf", "Fren", "Tras"]}
+        {(measureMode || measurePair.p1 || measurePair.p2) && (
+          <MeasureOverlay
+            pair={measurePair}
+            unitScaleToMm={1000}
+            theme={viewportTheme}
+            onClear={() => setMeasurePair({ p1: null, p2: null })}
           />
-        </GizmoHelper>
+        )}
 
         <CameraController
           bounds={bounds}
           preset={props.cameraPreset}
           autoRotate={props.autoRotate}
           family={props.family}
-          explodeFactor={explodeFactor}
+          explodeFactor={props.explodePct !== undefined ? props.explodePct / 100 : explodeFactor}
         />
       </Canvas>
 
@@ -1346,7 +1416,7 @@ export const ViewportR3F: React.FC<ViewportR3FProps> = (props) => {
         <button
           type="button"
           className={`vp-pill-btn ${xrayMode ? "active" : ""}`}
-          onClick={() => setXrayMode((v) => !v)}
+          onClick={() => setInternalXrayMode((v) => !v)}
           title="Modo Rayos X translúcido para inspeccionar cavidades internas"
         >
           Rayos X

@@ -38,8 +38,12 @@ from .hardware_parts import (
     build_vacuum_nozzle,
 )
 
-WORKCELL_MESH_CACHE_VERSION = "v27.0a"
+WORKCELL_MESH_CACHE_VERSION = "v28.0a"
 WORKCELL_MESH_DIR = EXPORTS_ROOT / "workcell_meshes"
+
+# 0.05 mm (0.00005 m) micro-clearance hygiene for CNC industrial sub-assemblies
+# Prevents coplanar flange/bolt/cap face welding artifacts while preserving external Y-extents.
+_CNC_MICRO_CLEARANCE_MM = 0.05
 
 VALID_LINK_STYLES = {
     "auto",
@@ -704,18 +708,24 @@ def _build_cnc_pedestal_meshes(ped_mm: float, scale: float) -> list[tuple[str, t
     except Exception:
         base_plate = Location((0.0, 0.0, plate_h * 0.5)) * sq_a
 
-    # Tapered machined aluminum riser + top slewing collar
+    # Tapered machined aluminum riser + top slewing collar (0.05 mm micro-clearance from coplanar plate/collar faces)
     col_bot_r = 68.0 * scale
     col_top_r = 58.0 * scale
     collar_r = 66.0 * scale
+    riser_h = max(10.0, col_h - 2.0 * _CNC_MICRO_CLEARANCE_MM)
     riser = Location((0.0, 0.0, plate_h + col_h * 0.5)) * Cone(
-        bottom_radius=col_bot_r, top_radius=col_top_r, height=col_h
+        bottom_radius=col_bot_r, top_radius=col_top_r, height=riser_h
     )
     collar = Location((0.0, 0.0, h - collar_h * 0.5)) * Cylinder(radius=collar_r, height=collar_h)
-    # Gusset ribs bridging base plate to riser
+    # Gusset ribs bridging base plate to riser (inset 0.05 mm above base plate top face)
     gusset_h = min(col_h * 0.65, 36.0 * scale)
+    gusset_eff_h = max(6.0, gusset_h - _CNC_MICRO_CLEARANCE_MM)
     gussets = [
-        Location((0.0, 0.0, plate_h + gusset_h * 0.5), (0.0, 0.0, ang)) * Box(plate_w * 0.72, 9.0 * scale, gusset_h)
+        Location(
+            (0.0, 0.0, plate_h + _CNC_MICRO_CLEARANCE_MM + gusset_eff_h * 0.5),
+            (0.0, 0.0, ang),
+        )
+        * Box(plate_w * 0.72, 9.0 * scale, gusset_eff_h)
         for ang in (0.0, 90.0)
     ]
     al_z = _cnc_compound([base_plate, riser, collar, *gussets])
@@ -755,7 +765,9 @@ def _build_cnc_pedestal_meshes(ped_mm: float, scale: float) -> list[tuple[str, t
     )
     motor_z_comp = _cnc_compound([motor_body, motor_cap])
 
-    yellow_conn = Location((motor_x - nema_len * 0.18, nema_w * 0.5 + 5.0 * scale, motor_z)) * Box(
+    yellow_conn = Location(
+        (motor_x - nema_len * 0.18, nema_w * 0.5 + 5.0 * scale + _CNC_MICRO_CLEARANCE_MM, motor_z)
+    ) * Box(
         16.0 * scale, 10.0 * scale, 16.0 * scale
     )
 
@@ -954,7 +966,8 @@ def _build_cnc_pocketed_link_meshes(
         mx = -(beam_w * 0.5 + m_len * 0.48)
         motor_shapes.append(Location((mx, my, 0.0)) * Box(m_len, m_size, m_size))
         yellow_shapes.append(
-            Location((mx - m_len * 0.15, my, m_size * 0.5 + 4.5 * scale)) * Box(12.0 * scale, 12.0 * scale, 9.0 * scale)
+            Location((mx - m_len * 0.15, my, m_size * 0.5 + 4.5 * scale + _CNC_MICRO_CLEARANCE_MM))
+            * Box(12.0 * scale, 12.0 * scale, 9.0 * scale)
         )
     else:
         # Upper arm elbow-drive motor block mounted on +Z side near tip (kept inside [0, L])
@@ -962,7 +975,8 @@ def _build_cnc_pocketed_link_meshes(
         mz = beam_t * 0.5 + m_len * 0.44
         motor_shapes.append(Location((0.0, my, mz)) * Box(m_size, m_size, m_len))
         yellow_shapes.append(
-            Location((-m_size * 0.5 - 4.0 * scale, my, mz + m_len * 0.2)) * Box(8.0 * scale, 12.0 * scale, 12.0 * scale)
+            Location((-m_size * 0.5 - 4.0 * scale - _CNC_MICRO_CLEARANCE_MM, my, mz + m_len * 0.2))
+            * Box(8.0 * scale, 12.0 * scale, 12.0 * scale)
         )
 
     m_al = _cnc_mesh(_cnc_compound(al_shapes), _CNC_AL_RGBA, 0.72, 0.28, f"{tag}_al")
@@ -1026,7 +1040,7 @@ def _build_cnc_wrist_and_gripper_meshes(
     hub_r = min(20.0 * scale, h3b * 0.40)
     hub_y = min(hub_r, h3b * 0.36)
     j4_hub = Location((0.0, hub_y, 0.0)) * Cylinder(radius=hub_r, height=40.0 * scale)
-    cheek_h = max(12.0, h3b - hub_y * 0.6)
+    cheek_h = max(12.0, h3b - hub_y * 0.6 - _CNC_MICRO_CLEARANCE_MM)
     cheek_y = hub_y * 0.6 + cheek_h * 0.5
     j4_c1 = Location((0.0, cheek_y, 16.0 * scale)) * Box(26.0 * scale, cheek_h, 7.0 * scale)
     j4_c2 = Location((0.0, cheek_y, -16.0 * scale)) * Box(26.0 * scale, cheek_h, 7.0 * scale)
@@ -1051,8 +1065,13 @@ def _build_cnc_wrist_and_gripper_meshes(
     palm_t = max(18.0, 22.0 * scale)
 
     flange = Location((0.0, flange_h * 0.5, 0.0), (-90.0, 0.0, 0.0)) * Cylinder(radius=flange_r, height=flange_h)
-    palm = Location((0.0, flange_h + palm_h * 0.5, 0.0)) * Box(palm_w, palm_h, palm_t)
-    j5_motor = Location((0.0, flange_h + palm_h * 0.5, -(palm_t * 0.5 + 8.0 * scale))) * Box(
+    palm_eff_h = max(10.0, palm_h - _CNC_MICRO_CLEARANCE_MM)
+    palm = Location((0.0, flange_h + _CNC_MICRO_CLEARANCE_MM + palm_eff_h * 0.5, 0.0)) * Box(
+        palm_w, palm_eff_h, palm_t
+    )
+    j5_motor = Location(
+        (0.0, flange_h + palm_h * 0.5, -(palm_t * 0.5 + 8.0 * scale + _CNC_MICRO_CLEARANCE_MM))
+    ) * Box(
         palm_w * 0.52, palm_h * 0.85, 16.0 * scale
     )
     j5_yellow = Location((palm_w * 0.28, flange_h + palm_h * 0.5, -(palm_t * 0.5 + 10.0 * scale))) * Box(
@@ -1060,7 +1079,11 @@ def _build_cnc_wrist_and_gripper_meshes(
     )
     j5_flange_bolts = [
         Location(
-            (flange_r * 0.76 * math.cos(2.0 * math.pi * k / 6.0), flange_h + 1.5, flange_r * 0.76 * math.sin(2.0 * math.pi * k / 6.0)),
+            (
+                flange_r * 0.76 * math.cos(2.0 * math.pi * k / 6.0),
+                flange_h + 2.0 * scale + _CNC_MICRO_CLEARANCE_MM,
+                flange_r * 0.76 * math.sin(2.0 * math.pi * k / 6.0),
+            ),
             (-90.0, 0.0, 0.0),
         )
         * Cylinder(radius=1.9 * scale, height=4.0 * scale)

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
+import { ClearanceTimelineChart, ThermalOdeChart } from "./TelemetryCharts";
 import type {
   WorkcellPerArmMetric,
   WorkcellSimResult,
@@ -274,7 +275,7 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
     <div className="section-card">
       <div className="section-title">
         <span>🏭 Célula / Cadena de Brazos</span>
-        <span className="badge-tag">v27.0</span>
+        <span className="badge-tag">v28.0</span>
       </div>
 
       <div className="field-row">
@@ -455,12 +456,16 @@ export const WorkcellSidebar: React.FC<WorkcellSidebarProps> = ({
 
 export interface WorkcellInspectorProps {
   result: WorkcellSimResult | null;
+  currentFrameIdx?: number;
+  onSeekFrame?: (idx: number) => void;
   onDesignArmFromWorkcell?: (payload: DesignArmFromWorkcellPayload) => void;
   onStatus?: (msg: string, err?: boolean) => void;
 }
 
 export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
   result,
+  currentFrameIdx,
+  onSeekFrame,
   onDesignArmFromWorkcell,
   onStatus,
 }) => {
@@ -470,7 +475,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
     return (
       <div className="fea-card">
         <div className="pareto-head">
-          <strong>🏭 Simulador Multi-Brazo v27.0</strong>
+          <strong>🏭 Simulador Multi-Brazo v28.0</strong>
           <span className="badge neutral">MuJoCo 4.0</span>
         </div>
         <div className="mech-empty">
@@ -496,6 +501,25 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
   const minMarginDeg = result.min_joint_limit_margin_deg;
   const marginCls =
     minMarginDeg === undefined ? "" : minMarginDeg >= 10 ? "good" : minMarginDeg >= 3 ? "warn" : "bad";
+
+  const perArmThermal = result.thermal_600s?.per_arm;
+  const hottestArmThermal =
+    perArmThermal && perArmThermal.length > 0
+      ? perArmThermal.reduce(
+          (best, cur) =>
+            (cur.winding_temp_600s_c ?? -Infinity) > (best.winding_temp_600s_c ?? -Infinity) ? cur : best,
+          perArmThermal[0]
+        )
+      : null;
+  const thermalCurveS: number[] = Array.isArray(hottestArmThermal?.temp_curve_s)
+    ? hottestArmThermal.temp_curve_s
+    : [];
+  const thermalCurveC: number[] = Array.isArray(hottestArmThermal?.temp_curve_c)
+    ? hottestArmThermal.temp_curve_c
+    : [];
+  const housingCurveC: number[] | undefined = Array.isArray(hottestArmThermal?.housing_curve_c)
+    ? hottestArmThermal.housing_curve_c
+    : undefined;
 
   const handleDesignArm = () => {
     if (!onDesignArmFromWorkcell) return;
@@ -698,6 +722,31 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
           )}
         </div>
 
+        {thermalCurveS.length > 0 && thermalCurveC.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <ThermalOdeChart
+              tempCurveS={thermalCurveS}
+              tempCurveC={thermalCurveC}
+              housingCurveC={housingCurveC}
+              status={hottestArmThermal?.thermal_status ?? result.thermal_status_600s}
+              timeTo130cS={hottestArmThermal?.time_to_130c_s ?? result.time_to_130c_s}
+              limitClassFC={result.thermal_600s?.limit_class_f_c ?? 130}
+              limitClassHC={result.thermal_600s?.limit_class_h_c ?? 155}
+            />
+          </div>
+        )}
+
+        {result.frames && result.frames.length > 1 && (
+          <div style={{ marginTop: 8 }}>
+            <ClearanceTimelineChart
+              frames={result.frames}
+              minClearanceReqMm={reqClearanceMm}
+              currentFrameIdx={currentFrameIdx}
+              onSeekFrame={onSeekFrame}
+            />
+          </div>
+        )}
+
         {result.improvements && (
           <div
             style={{
@@ -709,7 +758,7 @@ export const WorkcellInspector: React.FC<WorkcellInspectorProps> = ({
               fontSize: 11,
             }}
           >
-            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v27.0:</strong>{" "}
+            <strong style={{ color: "#4ade80" }}>⚡ Ganancia del Optimizador v28.0:</strong>{" "}
             Productividad <strong>{result.improvements.throughput_gain_pct >= 0 ? "+" : ""}{result.improvements.throughput_gain_pct}%</strong> ·{" "}
             Holgura <strong>{result.improvements.clearance_gain_mm >= 0 ? "+" : ""}{result.improvements.clearance_gain_mm} mm</strong> ·{" "}
             Energía <strong>{result.improvements.energy_change_pct >= 0 ? "+" : ""}{result.improvements.energy_change_pct}%</strong>

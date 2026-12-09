@@ -17,6 +17,7 @@ import { WorkcellViewport } from "./components/WorkcellViewport";
 import { MechatronicsPanel } from "./components/MechatronicsPanel";
 import { ModularArmPanel } from "./components/ModularArmPanel";
 import { ParetoChart } from "./components/ParetoChart";
+import type { SectionClipConfig, ViewportTheme } from "./components/StudioSceneRig";
 import { type StudioTheme, ViewportR3F } from "./components/ViewportR3F";
 import type {
   ArmAssemblyResponse,
@@ -438,10 +439,42 @@ export default function App() {
   // v12.0 Dark Studio Viewport-First Chrome: Collapsible Docks, Zen Mode, Studio Theme & Ctrl+K
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
-  const [studioTheme, setStudioTheme] = useState<StudioTheme>("dark_studio");
+  const [studioTheme, setStudioTheme] = useState<StudioTheme>("light_keyshot");
   const [showCmdPalette, setShowCmdPalette] = useState(false);
 
-  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+K / [ / ] / Tab (Zen) / F (Fit)
+  // v28.0 Studio UX Controls (SOLIDWORKS/Dark/FEA, X-Ray, Section Clip, 3D Measure, Explode, Zen, Workcell Sync)
+  const [viewportTheme, setViewportTheme] = useState<ViewportTheme>("solidworks");
+  const [xrayMode, setXrayMode] = useState<boolean>(false);
+  const [sectionClip, setSectionClip] = useState<SectionClipConfig>({
+    enabled: false,
+    axis: "y",
+    position: 0.25,
+  });
+  const [measureMode, setMeasureMode] = useState<boolean>(false);
+  const [explodePct, setExplodePct] = useState<number>(0);
+  const [zenMode, setZenMode] = useState<boolean>(false);
+  const [workcellFrameIdx, setWorkcellFrameIdx] = useState<number>(0);
+  const [workcellSeekIdx, setWorkcellSeekIdx] = useState<number | null>(null);
+  const [workcellCamPreset, setWorkcellCamPreset] = useState<"iso" | "top" | "front" | "side" | "fit" | null>(null);
+  const [workcellCamNonce, setWorkcellCamNonce] = useState<number>(0);
+
+  useEffect(() => {
+    setStudioTheme(
+      viewportTheme === "solidworks" ? "light_keyshot" : viewportTheme === "fea" ? "blueprint" : "dark_studio"
+    );
+  }, [viewportTheme]);
+
+  const cycleViewportTheme = useCallback(() => {
+    setViewportTheme((prev) => (prev === "solidworks" ? "dark" : prev === "dark" ? "fea" : "solidworks"));
+  }, []);
+
+  const triggerCameraPreset = useCallback((view: "iso" | "top" | "front" | "side" | "fit") => {
+    setCamPreset((c) => ({ view: view === "fit" ? "iso" : view, nonce: c.nonce + 1 }));
+    setWorkcellCamPreset(view);
+    setWorkcellCamNonce((n) => n + 1);
+  }, []);
+
+  // Universal CAD Keyboard Shortcuts (v28.0): 1/3/7/0/F, E, X, M, Tab (Zen), Space (Workcell), Ctrl+Z/Y/K, [/]
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -468,27 +501,56 @@ export default function App() {
         return;
       }
       if (inInput) return;
+
+      if (e.key === "Tab") {
+        e.preventDefault();
+        setZenMode((v) => !v);
+        return;
+      }
+      if ((e.code === "Space" || e.key === " ") && state.family === "workcell") {
+        e.preventDefault();
+        setWorkcellPlaying((p) => !p);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const lower = e.key.toLowerCase();
       if (e.key === "[") {
         e.preventDefault();
         setLeftDockOpen((v) => !v);
       } else if (e.key === "]") {
         e.preventDefault();
         setRightDockOpen((v) => !v);
-      } else if (e.key === "Tab") {
+      } else if (e.key === "1") {
         e.preventDefault();
-        setLeftDockOpen((prevL) => {
-          const anyOpen = prevL || rightDockOpen;
-          setRightDockOpen(!anyOpen);
-          return !anyOpen;
-        });
-      } else if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        triggerCameraPreset("front");
+      } else if (e.key === "3") {
         e.preventDefault();
-        setCamPreset((c) => ({ view: "iso", nonce: c.nonce + 1 }));
+        triggerCameraPreset("side");
+      } else if (e.key === "7") {
+        e.preventDefault();
+        triggerCameraPreset("top");
+      } else if (e.key === "0") {
+        e.preventDefault();
+        triggerCameraPreset("iso");
+      } else if (lower === "f") {
+        e.preventDefault();
+        triggerCameraPreset("fit");
+      } else if (lower === "e") {
+        e.preventDefault();
+        setShowCadEdges((v) => !v);
+      } else if (lower === "x") {
+        e.preventDefault();
+        setXrayMode((v) => !v);
+      } else if (lower === "m") {
+        e.preventDefault();
+        setMeasureMode((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, rightDockOpen]);
+  }, [undo, redo, state.family, triggerCameraPreset]);
 
   // Bootstrap catalogs once
   useEffect(() => {
@@ -1536,27 +1598,6 @@ export default function App() {
           ),
       },
       {
-        id: "theme-dark",
-        label: "Escena de Estudio: Dark Studio",
-        category: "Vista",
-        keywords: "tema oscuro dark studio",
-        action: () => setStudioTheme("dark_studio"),
-      },
-      {
-        id: "theme-keyshot",
-        label: "Escena de Estudio: Light KeyShot",
-        category: "Vista",
-        keywords: "tema claro light keyshot foto",
-        action: () => setStudioTheme("light_keyshot"),
-      },
-      {
-        id: "theme-blueprint",
-        label: "Escena de Estudio: Blueprint Técnico",
-        category: "Vista",
-        keywords: "plano blueprint azul cad",
-        action: () => setStudioTheme("blueprint"),
-      },
-      {
         id: "toggle-left",
         label: "Alternar Panel Izquierdo",
         category: "Layout",
@@ -1571,23 +1612,11 @@ export default function App() {
         action: () => setRightDockOpen((v) => !v),
       },
       {
-        id: "toggle-zen",
-        label: "Alternar Modo Zen (Lienzo 100%)",
-        category: "Layout",
-        shortcut: "Tab",
-        action: () =>
-          setLeftDockOpen((prevL) => {
-            const anyOpen = prevL || rightDockOpen;
-            setRightDockOpen(!anyOpen);
-            return !anyOpen;
-          }),
-      },
-      {
         id: "fit-cam",
         label: "Ajustar Cámara al Modelo (ISO)",
         category: "Vista",
         shortcut: "F",
-        action: () => setCamPreset((c) => ({ view: "iso", nonce: c.nonce + 1 })),
+        action: () => triggerCameraPreset("fit"),
       },
       {
         id: "export-rforge",
@@ -1624,7 +1653,7 @@ export default function App() {
     pushState,
     presets.arms,
     applyArmPresetWithMechatronics,
-    rightDockOpen,
+    triggerCameraPreset,
     handleExportIno,
     runGeneration,
     armDatabase,
@@ -1638,7 +1667,7 @@ export default function App() {
         <div className="header-left">
           <div className="brand">
             <span>RoboForge</span>
-            <span className="brand-badge">PRO v27.0 · R3F</span>
+            <span className="brand-badge">PRO v28.0 · R3F</span>
           </div>
           <nav className="family-tabs">
             {(
@@ -1676,7 +1705,7 @@ export default function App() {
             className="btn-primary"
             style={{ padding: "5px 10px", fontSize: 11.5 }}
             onClick={() => setShowMissionModal(true)}
-            title="Diseñador Autónomo por Misión (Prompt-to-Robot v27.0)"
+            title="Diseñador Autónomo por Misión (Prompt-to-Robot v28.0)"
           >
             🧠 Prompt-to-Robot
           </button>
@@ -1719,7 +1748,7 @@ export default function App() {
 
       {/* 3-COLUMN COLLAPSIBLE STUDIO (80–95% Viewport-First) */}
       <div
-        className={`studio-grid ${!leftDockOpen ? "left-collapsed" : ""} ${
+        className={`studio-grid workspace ${zenMode ? "zen-mode" : ""} ${!leftDockOpen ? "left-collapsed" : ""} ${
           !rightDockOpen ? "right-collapsed" : ""
         }`}
       >
@@ -2655,6 +2684,8 @@ export default function App() {
             <WorkcellSidebar
               onResult={(res) => {
                 setWorkcellRes(res);
+                setWorkcellFrameIdx(0);
+                setWorkcellSeekIdx(null);
                 setWorkcellPlaying(true);
               }}
               playing={workcellPlaying}
@@ -2753,35 +2784,128 @@ export default function App() {
         </aside>
 
         {/* CENTER R3F 3D VIEWPORT */}
-        <main className="viewport-wrap">
-          <button
-            type="button"
-            className="dock-toggle-pill left"
-            onClick={() => setLeftDockOpen((v) => !v)}
-            title={leftDockOpen ? "Colapsar panel izquierdo ([)" : "Mostrar panel izquierdo ([)"}
-          >
-            {leftDockOpen ? "‹" : "›"}
-          </button>
-          <button
-            type="button"
-            className="dock-toggle-pill right"
-            onClick={() => setRightDockOpen((v) => !v)}
-            title={rightDockOpen ? "Colapsar panel derecho (])" : "Mostrar panel derecho (])"}
-          >
-            {rightDockOpen ? "›" : "‹"}
-          </button>
+        <main className={`viewport-wrap theme-${viewportTheme}`}>
+          {zenMode && (
+            <button
+              type="button"
+              className="zen-exit-pill"
+              onClick={() => setZenMode(false)}
+              title="Salir de Modo Zen (Tab)"
+            >
+              ✕ Salir Modo Zen (Tab)
+            </button>
+          )}
+          {!zenMode && (
+            <>
+              <button
+                type="button"
+                className="dock-toggle-pill left"
+                onClick={() => setLeftDockOpen((v) => !v)}
+                title={leftDockOpen ? "Colapsar panel izquierdo ([)" : "Mostrar panel izquierdo ([)"}
+              >
+                {leftDockOpen ? "‹" : "›"}
+              </button>
+              <button
+                type="button"
+                className="dock-toggle-pill right"
+                onClick={() => setRightDockOpen((v) => !v)}
+                title={rightDockOpen ? "Colapsar panel derecho (])" : "Mostrar panel derecho (])"}
+              >
+                {rightDockOpen ? "›" : "‹"}
+              </button>
+            </>
+          )}
           <div className="vp-toolbar">
+            <button
+              type="button"
+              className="btn-tool btn-theme-pill"
+              onClick={cycleViewportTheme}
+              title="Cambiar entorno de estudio (SOLIDWORKS / Oscuro / FEA)"
+            >
+              {viewportTheme === "solidworks"
+                ? "☀️ SOLIDWORKS"
+                : viewportTheme === "fea"
+                  ? "🔬 FEA"
+                  : "🌙 Oscuro"}
+            </button>
             {(["iso", "top", "front", "side"] as const).map((v) => (
               <button
                 key={v}
                 type="button"
                 className={`btn-tool ${camPreset.view === v ? "active" : ""}`}
-                onClick={() => setCamPreset((c) => ({ view: v, nonce: c.nonce + 1 }))}
+                onClick={() => triggerCameraPreset(v)}
+                title={
+                  v === "front"
+                    ? "Vista Frontal (1)"
+                    : v === "side"
+                      ? "Vista Lateral (3)"
+                      : v === "top"
+                        ? "Vista Superior (7)"
+                        : "Vista Isométrica (0)"
+                }
               >
                 {v.toUpperCase()}
               </button>
             ))}
-            {state.family !== "arm" && (
+            <button
+              type="button"
+              className={`btn-tool ${xrayMode ? "active" : ""}`}
+              onClick={() => setXrayMode((v) => !v)}
+              title="Alternar Rayos X (X)"
+            >
+              Rayos X
+            </button>
+            <button
+              type="button"
+              className={`btn-tool ${sectionClip.enabled ? "active" : ""}`}
+              onClick={() => setSectionClip((c) => ({ ...c, enabled: !c.enabled }))}
+              title="Alternar Plano de Corte"
+            >
+              ✂️ Corte
+            </button>
+            <button
+              type="button"
+              className={`btn-tool ${measureMode ? "active" : ""}`}
+              onClick={() => setMeasureMode((v) => !v)}
+              title="Alternar Medición 3D (M)"
+            >
+              📏 Medir
+            </button>
+            <button
+              type="button"
+              className={`btn-tool ${showCadEdges ? "active" : ""}`}
+              onClick={() => setShowCadEdges((v) => !v)}
+              title="Mostrar/ocultar aristas técnicas CAD (E)"
+            >
+              Aristas CAD
+            </button>
+            <button
+              type="button"
+              className={`btn-tool ${zenMode ? "active" : ""}`}
+              onClick={() => setZenMode((v) => !v)}
+              title="Alternar Modo Zen (Tab)"
+            >
+              ⛶ Zen
+            </button>
+            {state.family === "arm" && (
+              <label className="vp-explode-pill" title="Vista Explosionada 3D (0–100%)">
+                <span>💥 Explosión</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={explodePct}
+                  onChange={(e) => {
+                    const pct = Number(e.target.value);
+                    setExplodePct(pct);
+                    setExplodeFactor(pct / 100);
+                  }}
+                />
+                <span className="vp-explode-val">{explodePct}%</span>
+              </label>
+            )}
+            {state.family !== "arm" && state.family !== "workcell" && (
               <button
                 type="button"
                 className={`btn-tool btn-fea ${viewingFea ? "active" : ""}`}
@@ -2805,14 +2929,16 @@ export default function App() {
                 Fantasma .STEP
               </button>
             )}
-            <button
-              type="button"
-              className={`btn-tool ${showLoads ? "active" : ""}`}
-              onClick={() => setShowLoads((v) => !v)}
-            >
-              Cargas 3D
-            </button>
-            {state.family !== "arm" && (
+            {state.family !== "workcell" && (
+              <button
+                type="button"
+                className={`btn-tool ${showLoads ? "active" : ""}`}
+                onClick={() => setShowLoads((v) => !v)}
+              >
+                Cargas 3D
+              </button>
+            )}
+            {state.family !== "arm" && state.family !== "workcell" && (
               <button
                 type="button"
                 className={`btn-tool ${splitCompare ? "active" : ""}`}
@@ -2821,29 +2947,61 @@ export default function App() {
                 Comparar 2
               </button>
             )}
-            <button
-              type="button"
-              className={`btn-tool ${wireframe ? "active" : ""}`}
-              onClick={() => setWireframe((v) => !v)}
-            >
-              Wire
-            </button>
-            <button
-              type="button"
-              className={`btn-tool ${showCadEdges ? "active" : ""}`}
-              onClick={() => setShowCadEdges((v) => !v)}
-              title="Mostrar/ocultar aristas técnicas CAD (SOLIDWORKS Shaded With Edges)"
-            >
-              Aristas CAD
-            </button>
-            <button
-              type="button"
-              className={`btn-tool ${autoRotate ? "active" : ""}`}
-              onClick={() => setAutoRotate((v) => !v)}
-            >
-              Rotar
-            </button>
+            {state.family !== "workcell" && (
+              <button
+                type="button"
+                className={`btn-tool ${wireframe ? "active" : ""}`}
+                onClick={() => setWireframe((v) => !v)}
+              >
+                Wire
+              </button>
+            )}
+            {state.family !== "workcell" && (
+              <button
+                type="button"
+                className={`btn-tool ${autoRotate ? "active" : ""}`}
+                onClick={() => setAutoRotate((v) => !v)}
+              >
+                Rotar
+              </button>
+            )}
           </div>
+
+          {sectionClip.enabled && (
+            <div className="vp-section-bar">
+              <span className="vp-section-label">✂️ Corte</span>
+              <div className="vp-section-axes">
+                {(["x", "y", "z"] as const).map((axis) => (
+                  <button
+                    key={axis}
+                    type="button"
+                    className={`btn-tool ${sectionClip.axis === axis ? "active" : ""}`}
+                    onClick={() => setSectionClip((c) => ({ ...c, axis }))}
+                  >
+                    {axis.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="range"
+                min={-0.5}
+                max={0.8}
+                step={0.02}
+                value={sectionClip.position}
+                onChange={(e) => setSectionClip((c) => ({ ...c, position: Number(e.target.value) }))}
+                aria-label="Posición del plano de corte"
+              />
+              <span className="vp-section-val">{sectionClip.position.toFixed(2)} m</span>
+              <button
+                type="button"
+                className="btn-tool"
+                onClick={() => setSectionClip((c) => ({ ...c, enabled: false }))}
+                title="Cerrar plano de corte"
+              >
+                ✕
+              </button>
+            </div>
+          )}
 
           {state.family !== "workcell" && (
           <div className="vp-hud">
@@ -2912,6 +3070,16 @@ export default function App() {
               speed={workcellSpeed}
               minClearanceMm={workcellRes?.min_clearance_req_mm ?? workcellRes?.min_clearance_required_mm ?? 40}
               showCadEdges={showCadEdges}
+              viewportTheme={viewportTheme}
+              xrayMode={xrayMode}
+              sectionClip={sectionClip}
+              measureMode={measureMode}
+              onFrameIdxChange={setWorkcellFrameIdx}
+              seekFrameIdx={workcellSeekIdx}
+              onTogglePlay={() => setWorkcellPlaying((p) => !p)}
+              onSpeedChange={setWorkcellSpeed}
+              cameraPreset={workcellCamPreset}
+              cameraPresetNonce={workcellCamNonce}
               title={workcellRes ? `🏭 ${workcellRes.domain_name} (${workcellRes.n_arms}× 6-DOF)` : "🏭 Célula / Cadena de Brazos Robóticos (MuJoCo 4.0)"}
               subtitle={
                 workcellRes
@@ -2967,13 +3135,21 @@ export default function App() {
                 : modularArmRes?.explode_vectors || null
             }
             explodeFactor={explodeFactor}
-            onExplodeFactorChange={setExplodeFactor}
+            onExplodeFactorChange={(f) => {
+              setExplodeFactor(f);
+              setExplodePct(Math.round(f * 100));
+            }}
+            explodePct={explodePct}
             hoveredArmPart={hoveredArmPart}
             onHoverArmPart={setHoveredArmPart}
             ikTargetMm={state.family === "arm" && ikMode ? { ...ikTarget, reachable: ikReachable } : null}
+            viewportTheme={viewportTheme}
+            xrayMode={xrayMode}
+            sectionClip={sectionClip}
+            measureMode={measureMode}
             studioTheme={studioTheme}
             onStudioThemeChange={setStudioTheme}
-            onFitCamera={() => setCamPreset((c) => ({ view: "iso", nonce: c.nonce + 1 }))}
+            onFitCamera={() => triggerCameraPreset("fit")}
             cameraPreset={camPreset}
           />
           )}
@@ -2987,8 +3163,13 @@ export default function App() {
         </main>
 
         {/* RIGHT PANEL: PARETO + FEA + VARIANTS OR ASSEMBLY TREE */}
-        <aside className="right-panel">
-          {feaRes && state.family !== "arm" && (
+        <aside className="right-panel inspector">
+          {feaRes &&
+            state.family !== "arm" &&
+            state.family !== "workcell" &&
+            state.family !== "projects" &&
+            state.family !== "organic" &&
+            state.family !== "adversarial" && (
             <div className="fea-card">
               <div className="pareto-head">
                 <strong>FEA 3D Ortotrópico + Modal + Pandeo</strong>
@@ -3069,7 +3250,7 @@ export default function App() {
             </div>
           )}
 
-          {gyroidRes && viewingGyroid && (
+          {gyroidRes && viewingGyroid && state.family === "links" && (
             <div className="fea-card">
               <div className="pareto-head">
                 <strong>Celosía Implícita SDF Gyroid</strong>
@@ -3082,7 +3263,12 @@ export default function App() {
             </div>
           )}
 
-          {genRes && state.family !== "arm" && state.family !== "projects" && state.family !== "organic" && (
+          {genRes &&
+            state.family !== "arm" &&
+            state.family !== "projects" &&
+            state.family !== "organic" &&
+            state.family !== "workcell" &&
+            state.family !== "adversarial" && (
             <>
               <ParetoChart
                 variants={genRes.variants}
@@ -3235,6 +3421,11 @@ export default function App() {
           {state.family === "workcell" && (
             <WorkcellInspector
               result={workcellRes}
+              currentFrameIdx={workcellFrameIdx}
+              onSeekFrame={(idx) => {
+                setWorkcellFrameIdx(idx);
+                setWorkcellSeekIdx(idx);
+              }}
               onDesignArmFromWorkcell={handleDesignArmFromWorkcell}
               onStatus={(msg, err) => showToast(msg, Boolean(err))}
             />
@@ -3309,6 +3500,37 @@ export default function App() {
         </aside>
       </div>
 
+      {/* COMPACT CAD STATUS BAR (v28.0) */}
+      <footer className="cad-status-bar">
+        <span>
+          Unidades: <strong>mm</strong>
+        </span>
+        <span className="cad-status-sep">·</span>
+        <span>
+          Entorno:{" "}
+          <strong>
+            {viewportTheme === "solidworks" ? "SOLIDWORKS" : viewportTheme === "fea" ? "FEA" : "Oscuro"}
+          </strong>
+        </span>
+        <span className="cad-status-sep">·</span>
+        <span>
+          Modo:{" "}
+          <strong>
+            {xrayMode
+              ? "Rayos X"
+              : wireframe
+                ? "Wireframe"
+                : showCadEdges
+                  ? "Sombreado + Aristas"
+                  : "Sombreado"}
+          </strong>
+        </span>
+        <span className="cad-status-spacer" />
+        <span className="cad-status-hints">
+          Atajos: <kbd>Tab</kbd> Zen · <kbd>M</kbd> Medir · <kbd>X</kbd> Rayos X · <kbd>Ctrl+K</kbd> Comandos
+        </span>
+      </footer>
+
       <ArmDatabaseModal
         open={showArmDbModal}
         arms={armDatabase?.arms || []}
@@ -3321,6 +3543,13 @@ export default function App() {
         open={showCmdPalette}
         items={commandItems}
         onClose={() => setShowCmdPalette(false)}
+        onSetViewportTheme={setViewportTheme}
+        onToggleZen={() => setZenMode((v) => !v)}
+        onToggleXray={() => setXrayMode((v) => !v)}
+        onToggleSectionClip={() => setSectionClip((c) => ({ ...c, enabled: !c.enabled }))}
+        onToggleMeasure={() => setMeasureMode((v) => !v)}
+        onToggleCadEdges={() => setShowCadEdges((v) => !v)}
+        onGoToWorkcell={() => pushState((s) => ({ ...s, family: "workcell" }))}
       />
 
       <MissionDesignerModal

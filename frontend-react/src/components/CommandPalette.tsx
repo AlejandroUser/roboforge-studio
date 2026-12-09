@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { ViewportTheme } from "./StudioSceneRig";
 
 export interface CommandItem {
   id: string;
@@ -13,6 +14,13 @@ export interface CommandPaletteProps {
   open: boolean;
   items: CommandItem[];
   onClose: () => void;
+  onSetViewportTheme?: (theme: ViewportTheme) => void;
+  onToggleZen?: () => void;
+  onToggleXray?: () => void;
+  onToggleSectionClip?: () => void;
+  onToggleMeasure?: () => void;
+  onToggleCadEdges?: () => void;
+  onGoToWorkcell?: () => void;
 }
 
 function fuzzyMatch(query: string, text: string): boolean {
@@ -31,16 +39,126 @@ function fuzzyMatch(query: string, text: string): boolean {
   return qi === q.length;
 }
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, items, onClose }) => {
+export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  open,
+  items,
+  onClose,
+  onSetViewportTheme,
+  onToggleZen,
+  onToggleXray,
+  onToggleSectionClip,
+  onToggleMeasure,
+  onToggleCadEdges,
+  onGoToWorkcell,
+}) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const allItems = useMemo<CommandItem[]>(() => {
+    const studioActions: CommandItem[] = [];
+    if (onSetViewportTheme) {
+      studioActions.push(
+        {
+          id: "studio-theme-solidworks",
+          label: "Entorno: Estudio SOLIDWORKS",
+          category: "Estudio",
+          keywords: "solidworks claro light entorno tema estudio",
+          action: () => onSetViewportTheme("solidworks"),
+        },
+        {
+          id: "studio-theme-dark",
+          label: "Entorno: Oscuro Industrial",
+          category: "Estudio",
+          keywords: "oscuro dark industrial entorno tema estudio",
+          action: () => onSetViewportTheme("dark"),
+        },
+        {
+          id: "studio-theme-fea",
+          label: "Entorno: Inspección FEA",
+          category: "Estudio",
+          keywords: "fea blueprint analisis entorno tema",
+          action: () => onSetViewportTheme("fea"),
+        }
+      );
+    }
+    if (onToggleZen) {
+      studioActions.push({
+        id: "studio-toggle-zen",
+        label: "Alternar Modo Zen (Tab)",
+        category: "Layout",
+        keywords: "zen pantalla completa ocultar paneles",
+        shortcut: "Tab",
+        action: onToggleZen,
+      });
+    }
+    if (onToggleXray) {
+      studioActions.push({
+        id: "studio-toggle-xray",
+        label: "Alternar Rayos X (X)",
+        category: "Vista",
+        keywords: "rayos x xray transparente inspeccion",
+        shortcut: "X",
+        action: onToggleXray,
+      });
+    }
+    if (onToggleSectionClip) {
+      studioActions.push({
+        id: "studio-toggle-section",
+        label: "Alternar Plano de Corte",
+        category: "Vista",
+        keywords: "corte seccion clipping slice plano",
+        action: onToggleSectionClip,
+      });
+    }
+    if (onToggleMeasure) {
+      studioActions.push({
+        id: "studio-toggle-measure",
+        label: "Alternar Medición 3D (M)",
+        category: "Herramienta",
+        keywords: "medir distancia caliper regla mm",
+        shortcut: "M",
+        action: onToggleMeasure,
+      });
+    }
+    if (onToggleCadEdges) {
+      studioActions.push({
+        id: "studio-toggle-edges",
+        label: "Alternar Aristas CAD (E)",
+        category: "Vista",
+        keywords: "aristas cad edges solidworks bordes",
+        shortcut: "E",
+        action: onToggleCadEdges,
+      });
+    }
+    if (onGoToWorkcell) {
+      studioActions.push({
+        id: "studio-go-workcell",
+        label: "Ir a Célula / Cadena Multi-Brazo",
+        category: "Módulo",
+        keywords: "workcell celula cadena mujoco brazos planta oem",
+        action: onGoToWorkcell,
+      });
+    }
+
+    const existingIds = new Set(studioActions.map((s) => s.id));
+    return [...studioActions, ...items.filter((i) => !existingIds.has(i.id))];
+  }, [
+    items,
+    onSetViewportTheme,
+    onToggleZen,
+    onToggleXray,
+    onToggleSectionClip,
+    onToggleMeasure,
+    onToggleCadEdges,
+    onGoToWorkcell,
+  ]);
+
   const filtered = useMemo(() => {
-    return items.filter((item) =>
+    return allItems.filter((item) =>
       fuzzyMatch(query, `${item.label} ${item.category} ${item.keywords || ""}`)
     );
-  }, [items, query]);
+  }, [allItems, query]);
 
   useEffect(() => {
     if (open) {
@@ -123,7 +241,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, items, onC
         <div className="cmdk-foot">
           <span>↑↓ Navegar</span>
           <span>↵ Ejecutar</span>
-          <span>[ / ] Paneles · Tab Zen · F Ajustar Cámara</span>
+          <span>Tab Zen · X Rayos X · M Medir · E Aristas · 1/3/7/0/F Vistas</span>
         </div>
       </div>
     </div>
