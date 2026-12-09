@@ -38,7 +38,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt ./backend/requirements.txt
-RUN pip install --no-cache-dir --only-binary :all: -r backend/requirements.txt
+RUN pip install --no-cache-dir --only-binary :all: \
+    fastapi==0.165.0 \
+    "uvicorn[standard]==0.54.0" \
+    pydantic==2.14.4 \
+    python-multipart==0.0.34 \
+    build123d==0.13.0 \
+    gmsh==4.15.2 \
+    numpy==2.5.5 \
+    scipy==1.18.1 \
+    scikit-image==0.26.0 \
+    trimesh==5.2.2 \
+    mujoco==4.0.1 \
+    neuralfoil==0.3.3 \
+    aerosandbox==4.2.10 \
+    meshio==5.3.5 \
+    scikit-fem==12.0.2 \
+    pillow==13.0.0 \
+    ruckig==0.19.4 \
+    casadi==3.8.2 \
+    httpx==0.28.1
 
 COPY backend/ ./backend/
 COPY --from=frontend-builder /build/frontend-react/dist ./frontend-react/dist
