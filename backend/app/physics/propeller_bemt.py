@@ -522,8 +522,12 @@ def compute_blade_stations(
     r_start = max(hub_radius_mm * 1.15, radius_mm * 0.16)
     r_end = radius_mm * 0.985
 
-    # Max chord scales inversely with blade count to keep reasonable rotor solidity
-    base_max_chord = radius_mm * 0.25 * ((2.5 / max(blade_count, 2)) ** 0.35) * chord_scale
+    # Max chord scales inversely with blade count and pitch-to-diameter ratio (Betz / Adkins-Liebeck
+    # optimum solidity: low-P/D slow-flyer/hover blades use wider chord, high-P/D speed blades taper
+    # to higher aspect ratio to limit torque and inboard stall).
+    pitch_diam_ratio = max(0.30, min(1.30, pitch_inch / max(diameter_inch, 1.0)))
+    pd_chord_factor = max(0.84, min(1.26, (0.62 / pitch_diam_ratio) ** 0.45))
+    base_max_chord = radius_mm * 0.25 * ((2.5 / max(blade_count, 2)) ** 0.35) * pd_chord_factor * chord_scale
 
     stations: list[BladeStation] = []
     for i in range(n_stations):
@@ -541,7 +545,9 @@ def compute_blade_stations(
         beta_deg = max(7.0, min(58.0, beta_deg))
 
         # Root reinforcement: thicken airfoil near hub for centrifugal + flapwise bending strength
-        t_factor = 1.0 + 0.85 * ((1.0 - u) ** 2.0)
+        # Preserve physical hub-root thickness on slender high-P/D blades (real hub-to-blade fillet)
+        root_t_boost = (1.85 / min(1.0, pd_chord_factor)) - 1.0
+        t_factor = 1.0 + root_t_boost * ((1.0 - u) ** 2.0)
         thickness_mm = max(1.1, chord_mm * spec.thickness_t * t_factor)
 
         # Optional sweep (in-plane curve) and rake (axial coning)
@@ -617,6 +623,7 @@ def solve_propeller_bemt(
     nu_air = 1.51e-5  # kinematic viscosity of air (m^2/s)
 
     n_st = len(stations)
+    r_root_frac = max(r_hub_m / radius_m, stations[0].r_frac * 0.94) if stations else (r_hub_m / radius_m)
     for idx, st in enumerate(stations):
         # Trapezoidal integration weight (fixes +7.7% Riemann endpoint over-integration bug!)
         trap_w = 0.5 if (idx == 0 or idx == n_st - 1) else 1.0
@@ -646,7 +653,7 @@ def solve_propeller_bemt(
             cos_phi = max(math.cos(phi), 0.02)
 
             f_tip = 0.5 * eff_blades * (1.0 - r_hat) / max(r_hat * sin_phi, 1e-4)
-            f_hub = 0.5 * eff_blades * max(r_hat - (r_hub_m / radius_m), 0.01) / max(r_hat * sin_phi, 1e-4)
+            f_hub = 0.5 * eff_blades * max(r_hat - r_root_frac, 0.01) / max(r_hat * sin_phi, 1e-4)
             F_tip = (2.0 / math.pi) * math.acos(min(1.0, max(0.0, math.exp(-min(f_tip, 25.0)))))
             F_hub = (2.0 / math.pi) * math.acos(min(1.0, max(0.0, math.exp(-min(f_hub, 25.0)))))
             F = min(1.0, max(0.10, F_tip * F_hub * tip_loss_bonus))
@@ -660,6 +667,13 @@ def solve_propeller_bemt(
                 re_loc,
                 profile_drag_mult=profile_drag_mult,
             )
+            # Local Mach compressibility (Prandtl-Glauert lift & transonic wave drag rise)
+            m_loc = min(0.85, w_loc / SPEED_OF_SOUND_MS)
+            if m_loc > 0.30:
+                pg_factor = 1.0 / math.sqrt(max(0.25, 1.0 - m_loc * m_loc))
+                cl = cl * min(1.35, pg_factor)
+            if m_loc > 0.65:
+                cd = cd + 0.15 * ((m_loc - 0.65) ** 2)
 
             c_t_loc = cl * cos_phi - cd * sin_phi
             c_q_loc = cl * sin_phi + cd * cos_phi

@@ -24,6 +24,46 @@ from .arm_kinematics import evaluate_arm_assembly
 from .arm_workcell_sim import run_workcell_mujoco_sim
 
 
+_INJECTION_PROMPT_RE = re.compile(
+    r"(?:<\s{0,2}/?\s{0,2}script\b|\bdrop\s{1,4}table\b|\bselect\s{1,4}\*\s{1,4}from\b|\bunion\s{1,4}select\b)",
+    re.IGNORECASE,
+)
+
+_ROBOTICS_INTENT_KEYS = (
+    "is_workcell",
+    "is_usv",
+    "is_arm_6dof",
+    "is_rov",
+    "is_actuator",
+    "is_gripper",
+    "is_rover",
+    "is_gimbal",
+    "is_propeller",
+    "is_quadruped",
+    "is_vtol",
+)
+
+
+def validate_mission_prompt(prompt: str) -> str:
+    """Validate mission prompt, rejecting empty, non-alphabetic, or raw SQLi/XSS payloads."""
+    text = (prompt or "").strip()
+    if not text:
+        raise ValueError("El prompt de misión no puede estar vacío.")
+
+    alpha_count = sum(1 for ch in text if ch.isalpha())
+    if alpha_count < 3:
+        raise ValueError("El prompt debe describir una misión robótica válida (al menos 3 letras).")
+
+    if _INJECTION_PROMPT_RE.search(text):
+        parsed = parse_mission_prompt(text)
+        has_domain = any(parsed[k] for k in _ROBOTICS_INTENT_KEYS)
+        has_drone_kw = bool(re.search(r"\b(?:dron|drone|fpv|quadcopter|hexacopter|octocopter|multirotor|uav)\b", text.lower()))
+        if not (has_domain or has_drone_kw):
+            raise ValueError("El prompt contiene código o patrones de inyección sin intención robótica válida.")
+
+    return text
+
+
 def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     """Deterministic, 100% offline Spanish/English mission requirement extractor."""
     text = (prompt or "").strip()
@@ -92,30 +132,43 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
             "autonomous boat",
         )
     )
-    is_workcell = bool(re.search(r"\b(workcell|fanuc|kuka|ur5e)\b", low)) or any(
-        k in low
-        for k in (
-            "célula",
-            "celula",
-            "celda robótica",
-            "celda robotica",
-            "cadena de brazos",
-            "multi-arm",
-            "multi arm",
-            "multi brazo",
-            "multibrazo",
-            "línea de ensamblaje",
-            "linea de ensamblaje",
-            "assembly line",
-            "pick and place line",
-            "pick-and-place line",
-            "abb irb",
+    is_workcell = (
+        bool(
+            re.search(
+                r"\b(?:workcell|fanuc|kuka|ur5e|[2-4][\s-]{0,3}arms?|factory\s{1,4}cell|welding\s{1,4}cell)\b",
+                low,
+            )
+        )
+        or any(
+            k in low
+            for k in (
+                "célula",
+                "celula",
+                "celda robótica",
+                "celda robotica",
+                "cadena de brazos",
+                "multi-arm",
+                "multi arm",
+                "multi brazo",
+                "multibrazo",
+                "línea de ensamblaje",
+                "linea de ensamblaje",
+                "assembly line",
+                "pick and place line",
+                "pick-and-place line",
+                "abb irb",
+            )
         )
     )
     is_actuator = any(k in low for k in ("actuador", "reductor", "planetario", "actuator", "gearbox", "engranaje"))
     is_gripper = any(k in low for k in ("garra", "pinza", "efector", "gripper", "agarrar", "mano rob"))
     is_arm_6dof = (
-        bool(re.search(r"\b(6-dof|6\s*dof|parol6)\b", low))
+        bool(
+            re.search(
+                r"\b(?:6-dof|6\s{0,3}dof|parol6|6[\s-]{0,3}axis\s{1,4}arm|industrial\s{1,4}(?:robot(?:ic)?\s{1,4})?arm)\b",
+                low,
+            )
+        )
         or any(
             k in low
             for k in (
@@ -150,7 +203,7 @@ def parse_mission_prompt(prompt: str) -> dict[str, Any]:
     ) or (
         bool(
             re.search(
-                r"\b(propeller|propellers|hélice|helice|hélices|helices|bemt|3-blade|tri-blade|4-blade)\b",
+                r"\b(?:propellers?|props?|h[eé]lices?|bemt|3-blade|tri-blade|4-blade)\b",
                 low,
             )
         )
@@ -268,7 +321,7 @@ def solve_mission_prompt(
         rationale = f"Refinamiento multi-turno sobre `{family}/{preset_id}` aplicando: '{req['raw_prompt']}'."
     elif req["is_workcell"]:
         family = "workcell"
-        m_arms = re.search(r"\b([1-4])\s*(?:brazos?|arms?|robots?)\b", low)
+        m_arms = re.search(r"\b([1-4])[\s-]{0,3}(?:brazos?|arms?|robots?)\b", low)
         if re.search(r"\bfanuc\b", low) or "biw" in low:
             preset_id = "plant_biw_fanuc_r2000"
             n_arms = int(m_arms.group(1)) if m_arms else 4
@@ -563,4 +616,4 @@ def solve_mission_prompt(
     }
 
 
-__all__ = ["parse_mission_prompt", "solve_mission_prompt"]
+__all__ = ["parse_mission_prompt", "solve_mission_prompt", "validate_mission_prompt"]

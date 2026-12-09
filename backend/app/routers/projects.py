@@ -445,13 +445,18 @@ class MissionDesignerRequest(BaseModel):
 @router.post("/mission-designer/solve")
 def solve_mission_designer(req: MissionDesignerRequest) -> dict[str, Any]:
     """RoboForge v24.0 — 100% Offline Multi-Turn 10-Family Prompt-to-Robot Autonomous Mission Designer."""
-    from ..physics.mission_designer import solve_mission_prompt
+    from ..physics.mission_designer import solve_mission_prompt, validate_mission_prompt
+
+    try:
+        clean_prompt = validate_mission_prompt(req.prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     materials = load_materials()
     printers = load_printers()
     export_root = get_export_dir("00000000").parent
     return solve_mission_prompt(
-        prompt=req.prompt,
+        prompt=clean_prompt,
         materials=materials,
         printers=printers,
         export_root=export_root,

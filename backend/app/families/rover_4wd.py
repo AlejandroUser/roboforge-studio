@@ -376,6 +376,25 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
         runtime_min = round((battery_wh / max(8.0, total_mass_kg * 12.0)) * 60.0, 1)
         com_aft_offset_mm = 45.0 if (modular_2pc and ballast_kg > 0.0) else 0.0
 
+        # Structural chassis & suspension arm bending safety factor under payload + 2.5g bump load
+        yield_xy_mpa = float(material.get("yield_xy_mpa", 55.0))
+        f_bump_n = total_mass_kg * 9.81 * 2.5
+        span_m = max(0.05, (axle_x * 2.0) / 1000.0)
+        m_chassis_nm = f_bump_n * span_m / 6.0
+        b_eff_m = (width * (1.0 - 0.42)) / 1000.0
+        z_decks_m3 = 2.0 * (b_eff_m * ((deck_t / 1000.0) ** 2) / 6.0)
+        sigma_chassis_mpa = (m_chassis_nm / max(z_decks_m3, 1e-10)) / 1e6
+        sigma_arm_mpa = 0.0
+        if suspension_mode == "rocker_bogie":
+            f_wheel_n = f_bump_n / max(n_wheels, 4)
+            arm_lever_m = (axle_x * 0.5) / 1000.0 if modular_2pc else (axle_x * 0.65) / 1000.0
+            arm_t_m = 0.006 if modular_2pc else 0.0055
+            arm_h_m = 0.012 if modular_2pc else 0.011
+            z_arm_m3 = (arm_t_m * (arm_h_m ** 2)) / 6.0
+            sigma_arm_mpa = ((f_wheel_n * arm_lever_m) / max(z_arm_m3, 1e-10)) / 1e6
+        peak_bending_mpa = max(sigma_chassis_mpa, sigma_arm_mpa, 0.1)
+        safety_factor = round(min(25.0, yield_xy_mpa / peak_bending_mpa), 2)
+
         metrics = {
             "total_mass_g": total_mass_g,
             "total_torque_nm": total_torque_nm,
@@ -393,6 +412,7 @@ class Rover4WDPlugin(ProjectFamilyPlugin):
             "modular_2pc": modular_2pc,
             "com_aft_offset_mm": com_aft_offset_mm,
             "suspension_mode": suspension_mode,
+            "safety_factor": safety_factor,
         }
 
         chassis_qty = 2 if modular_2pc else 1

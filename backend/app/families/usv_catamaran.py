@@ -451,6 +451,21 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             title="ROBOFORGE USV CATAMARAN v25.1",
         )
 
+        # Cross-bridge structural bending SF (2.5g wave/payload load) vs hydrostatic reserve buoyancy margin
+        yield_xy_mpa = float(material.get("yield_xy_mpa", 78.0))
+        f_wave_n = displacement_kg * 9.81 * 2.5
+        bridge_span_m = max(0.05, (2.0 * y_hull) / 1000.0)
+        m_bridge_nm = f_wave_n * bridge_span_m / 4.0
+        b_rails_m = max(0.006, (deck_l - bay_l) / 1000.0)
+        h_deck_m = deck_h / 1000.0
+        b_floor_m = max(0.01, bay_l / 1000.0)
+        t_floor_m = bay_floor / 1000.0
+        z_bridge_m3 = (b_rails_m * (h_deck_m ** 2) + b_floor_m * (t_floor_m ** 2)) / 6.0
+        sigma_bridge_mpa = (m_bridge_nm / max(z_bridge_m3, 1e-10)) / 1e6
+        bridge_sf = min(25.0, yield_xy_mpa / max(sigma_bridge_mpa, 0.1))
+        buoyancy_sf = 1.0 + reserve_buoyancy_pct / 100.0
+        safety_factor = round(min(bridge_sf, buoyancy_sf), 2)
+
         metrics = {
             "metacentric_height_gm_mm": metacentric_height_gm_mm,
             "displacement_kg": displacement_kg,
@@ -460,6 +475,7 @@ class USVCatamaranPlugin(ProjectFamilyPlugin):
             "solar_endurance_hr": solar_endurance_hr,
             "dual_thrust_kgf": dual_thrust_kgf,
             "usv_mass_g": usv_mass_g,
+            "safety_factor": safety_factor,
         }
 
         bom = [

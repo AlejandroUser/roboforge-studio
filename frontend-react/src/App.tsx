@@ -458,6 +458,35 @@ export default function App() {
   const [workcellCamPreset, setWorkcellCamPreset] = useState<"iso" | "top" | "front" | "side" | "fit" | null>(null);
   const [workcellCamNonce, setWorkcellCamNonce] = useState<number>(0);
 
+  // v29.1 Native Live FPS Counter (updates React state at most once per 500 ms)
+  const [liveFps, setLiveFps] = useState<number>(60);
+  useEffect(() => {
+    let rafId = 0;
+    let frames = 0;
+    let lastSample = performance.now();
+
+    const tick = (now: number) => {
+      frames += 1;
+      const elapsed = now - lastSample;
+      if (elapsed >= 500) {
+        setLiveFps(Math.round((frames * 1000) / elapsed));
+        frames = 0;
+        lastSample = now;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  let fpsToneClass = "fps-low";
+  if (liveFps >= 50) {
+    fpsToneClass = "fps-ok";
+  } else if (liveFps >= 30) {
+    fpsToneClass = "fps-warn";
+  }
+
   useEffect(() => {
     setStudioTheme(
       viewportTheme === "solidworks" ? "light_keyshot" : viewportTheme === "fea" ? "blueprint" : "dark_studio"
@@ -3515,10 +3544,14 @@ export default function App() {
         </aside>
       </div>
 
-      {/* COMPACT CAD STATUS BAR (v28.0) */}
+      {/* COMPACT CAD STATUS BAR (v28.0 / v29.1) */}
       <footer className="cad-status-bar">
         <span>
           Unidades: <strong>mm</strong>
+        </span>
+        <span className="cad-status-sep">·</span>
+        <span className={`cad-fps-pill ${fpsToneClass}`} data-testid="live-fps-pill">
+          FPS: {liveFps}
         </span>
         <span className="cad-status-sep">·</span>
         <span>

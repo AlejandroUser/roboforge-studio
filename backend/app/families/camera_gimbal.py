@@ -153,6 +153,20 @@ class CameraGimbalPlugin(ProjectFamilyPlugin):
         idle_torque_reduction_pct = round(min(94.0, 68.0 + 22.0 * (1.0 - min(1.0, cg_offset_mm / 15.0))), 1)
         com_balanced = bool(pitch_com_offset_mm <= 8.0 and roll_com_offset_mm <= 6.0 and torque_margin >= 2.0)
 
+        # Yoke structural bending SF under 3.0g shock/maneuver vs pitch/roll actuator torque margin
+        yield_xy_mpa = float(material.get("yield_xy_mpa", 45.0))
+        cradle_g = (pitch_cradle.volume / 1000.0) * density
+        pitch_motor_g = 13.4 if compact else 38.0
+        carried_kg = (cam_mass_g + cradle_g + pitch_motor_g) / 1000.0
+        f_dyn_n = carried_kg * 9.81 * 3.0
+        yoke_lever_m = (arm_w * 0.5 + arm_h * 0.5) / 1000.0
+        yoke_b_m = (18.0 * s) / 1000.0
+        yoke_t_m = arm_t / 1000.0
+        z_yoke_m3 = (yoke_b_m * (yoke_t_m ** 2)) / 6.0
+        sigma_yoke_mpa = ((f_dyn_n * yoke_lever_m) / max(z_yoke_m3, 1e-10)) / 1e6
+        yoke_sf = min(25.0, yield_xy_mpa / max(sigma_yoke_mpa, 0.1))
+        safety_factor = round(min(yoke_sf, torque_margin), 2)
+
         metrics = {
             "axes": axes,
             "total_mass_g": total_mass_g,
@@ -166,6 +180,7 @@ class CameraGimbalPlugin(ProjectFamilyPlugin):
             "required_torque_mnm": req_torque_mnm,
             "motor_torque_mnm": motor_torque_mnm,
             "torque_margin": torque_margin,
+            "safety_factor": safety_factor,
         }
 
         bom = [

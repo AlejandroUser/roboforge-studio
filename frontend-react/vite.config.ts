@@ -12,5 +12,25 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replaceAll("\\", "/");
+          if (normalized.includes("node_modules/three/")) {
+            return "vendor-three";
+          }
+          if (normalized.includes("node_modules/@react-three/")) {
+            return "vendor-r3f";
+          }
+          if (
+            normalized.includes("node_modules/react/") ||
+            normalized.includes("node_modules/react-dom/")
+          ) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

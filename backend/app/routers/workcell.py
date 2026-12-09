@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 from typing import Any, Literal
@@ -70,9 +71,47 @@ class WorkcellOptimizeRequest(BaseModel):
     trajectory_profile: WorkcellTrajectoryProfile = Field(default="min_jerk")
 
 
+_WORKCELL_SIM_CACHE_MAX = 16
+_WORKCELL_SIM_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+_WORKCELL_SIM_KEY_FIELDS = (
+    "domain_id",
+    "n_arms",
+    "mode",
+    "payload_kg",
+    "base_spacing_m",
+    "cycle_time_s",
+    "phase_offsets",
+    "base_y_offsets",
+    "speed_scale",
+    "link_style",
+    "trajectory_profile",
+)
+
+
 def _workcell_hash(prefix: str, payload: dict[str, Any]) -> str:
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(f"wc25:{prefix}:{blob}".encode("utf-8")).hexdigest()[:16]
+
+
+def _sim_cache_key(req: WorkcellSimulateRequest) -> str:
+    raw = req.model_dump()
+    normalized = {k: raw.get(k) for k in _WORKCELL_SIM_KEY_FIELDS}
+    return _workcell_hash("sim", normalized)
+
+
+def _sim_cache_get(key: str) -> dict[str, Any] | None:
+    cached = _WORKCELL_SIM_CACHE.get(key)
+    if cached is not None:
+        _WORKCELL_SIM_CACHE.move_to_end(key)
+    return cached
+
+
+def _sim_cache_put(key: str, value: dict[str, Any]) -> None:
+    _WORKCELL_SIM_CACHE[key] = value
+    _WORKCELL_SIM_CACHE.move_to_end(key)
+    while len(_WORKCELL_SIM_CACHE) > _WORKCELL_SIM_CACHE_MAX:
+        _WORKCELL_SIM_CACHE.popitem(last=False)
 
 
 def _prewarm_and_build_arm_mesh_url(
@@ -175,7 +214,11 @@ def get_workcell_arm_mesh(
 @router.post("/simulate")
 def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
     """Run a closed-loop MuJoCo 4.0 solo or multi-arm chain workcell simulation."""
-    design_hash = _workcell_hash("sim", req.model_dump())
+    design_hash = _sim_cache_key(req)
+    cached = _sim_cache_get(design_hash)
+    if cached is not None:
+        return dict(cached)
+
     export_dir = get_export_dir(design_hash)
     try:
         res = run_workcell_mujoco_sim(
@@ -197,7 +240,8 @@ def simulate_workcell_endpoint(req: WorkcellSimulateRequest) -> dict[str, Any]:
             arms_meta=res.get("arms_meta", []),
             link_style=req.link_style,
         )
-        return res
+        _sim_cache_put(design_hash, res)
+        return dict(res)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -242,23 +286,33 @@ def optimize_workcell_endpoint(req: WorkcellOptimizeRequest) -> dict[str, Any]:
 @router.post("/export-ros2")
 def export_workcell_ros2_endpoint(req: WorkcellSimulateRequest) -> FileResponse:
     """Export a complete colcon-ready multi-arm ROS 2 / MoveIt 2 / Gazebo package ZIP for the workcell."""
+    sim_key = _sim_cache_key(req)
     design_hash = _workcell_hash("ros2", req.model_dump())
     export_dir = get_export_dir(design_hash)
     try:
-        res = run_workcell_mujoco_sim(
-            domain_id=req.domain_id,
-            n_arms=req.n_arms,
-            mode=req.mode,
-            payload_kg=req.payload_kg,
-            base_spacing_m=req.base_spacing_m,
-            cycle_time_s=req.cycle_time_s,
-            phase_offsets=req.phase_offsets,
-            base_y_offsets=req.base_y_offsets,
-            speed_scale=req.speed_scale,
-            export_dir=export_dir,
-            design_hash=design_hash,
-            trajectory_profile=req.trajectory_profile,
-        )
+        res = _sim_cache_get(sim_key)
+        if res is None:
+            sim_export_dir = get_export_dir(sim_key)
+            res = run_workcell_mujoco_sim(
+                domain_id=req.domain_id,
+                n_arms=req.n_arms,
+                mode=req.mode,
+                payload_kg=req.payload_kg,
+                base_spacing_m=req.base_spacing_m,
+                cycle_time_s=req.cycle_time_s,
+                phase_offsets=req.phase_offsets,
+                base_y_offsets=req.base_y_offsets,
+                speed_scale=req.speed_scale,
+                export_dir=sim_export_dir,
+                design_hash=sim_key,
+                trajectory_profile=req.trajectory_profile,
+            )
+            res["arm_mesh_url"] = _prewarm_and_build_arm_mesh_url(
+                domain_id=res.get("domain_id", req.domain_id),
+                arms_meta=res.get("arms_meta", []),
+                link_style=req.link_style,
+            )
+            _sim_cache_put(sim_key, res)
         arms_meta = res.get("arms_meta", [])
         domain_key = str(res.get("domain_id", req.domain_id))
         arm_glb_path = None
